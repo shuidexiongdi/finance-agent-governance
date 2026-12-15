@@ -6,6 +6,9 @@
 .workbuddy/
 local-runtime/
 
+# Local tools
+.tooling/
+
 # Build outputs
 **/target/
 **/*.jar
