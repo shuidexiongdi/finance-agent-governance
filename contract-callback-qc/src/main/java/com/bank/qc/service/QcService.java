@@ -1,0 +1,491 @@
+package com.bank.qc.service;
+
+import com.bank.agent.governance.GovernanceService;
+import com.bank.agent.governance.agui.AguiAdapter;
+import com.bank.agent.governance.agui.AguiOutcome;
+import com.bank.agent.governance.agui.RunAgentInput;
+import com.bank.agent.governance.audit.AuditEvent;
+import com.bank.agent.governance.config.GovernanceProperties;
+import com.bank.agent.governance.skill.SkillRegistry;
+import com.bank.agent.governance.skill.SkillRuleSpec;
+import com.bank.agent.governance.skill.SkillVersion;
+import com.bank.agent.governance.audit.AuditLogger;
+import com.bank.agent.governance.common.GovernanceException;
+import com.bank.agent.governance.common.RiskLevel;
+import com.bank.agent.governance.context.AgentContext;
+import com.bank.agent.governance.context.AgentContextHolder;
+import com.bank.agent.governance.eval.EvalCase;
+import com.bank.agent.governance.eval.EvalCaseExecutor;
+import com.bank.agent.governance.eval.EvalObservation;
+import com.bank.agent.governance.eval.EvalSample;
+import com.bank.agent.governance.hitl.ApprovalRequiredException;
+import com.bank.agent.governance.runtime.AgentInvocationPipeline;
+import com.bank.agent.governance.runtime.InvocationContext;
+import com.bank.agent.governance.runtime.InvocationRequest;
+import com.bank.agent.governance.runtime.InvocationResult;
+import com.bank.agent.governance.runtime.hook.EvalCaptureHook;
+import com.bank.agent.governance.security.InputSecurityException;
+import com.bank.qc.agent.QcAgentFactory;
+import com.bank.qc.engine.QcRuleEngine;
+import com.bank.qc.model.QcResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * 契约回访质检编排服务。
+ * 治理动作全部经 AgentInvocationPipeline 的有序 Hook 完成；
+ * 同时实现 EvalCaseExecutor，使评测跑批走的是同一条真实管线。
+ */
+@Service
+public class QcService implements EvalCaseExecutor, AguiAdapter {
+
+    private static final Logger log = LoggerFactory.getLogger(QcService.class);
+    private static final String AGENT_ID = "quality-inspect";
+    private static final String SCENARIO = "contract_callback_qc";
+    private static final String SKILL = "qc.contract_review";
+    /** 场景主意图：评测集归属该意图，注入用例被前置阻断时据此兜底，避免样本 intent_id 为 null。 */
+    private static final String PRIMARY_INTENT = "contract_qc_inspect";
+    /** 转写文本边界标记：规则模型据此只取转写正文，避免把提示词里的禁用词表当成交谈内容。 */
+    public static final String TRANSCRIPT_BEGIN = "<<<TRANSCRIPT>>>";
+    public static final String TRANSCRIPT_END = "<<<END_TRANSCRIPT>>>";
+
+    private final AgentInvocationPipeline pipeline;
+    private final QcAgentFactory.AgentInvoker invoker;
+    private final QcRuleEngine ruleEngine;
+    private final ObjectMapper objectMapper;
+    private final QcReportSubmitter reportSubmitter;
+    private final AuditLogger auditLogger;
+    private final SkillRegistry skillRegistry;
+    private final GovernanceProperties governanceProps;
+    private final com.bank.agent.governance.memory.Tokenizer tokenizer;
+    private final com.bank.agent.governance.memory.MemoryService memoryService;
+    private final com.bank.qc.agent.LlmUsageTracker usageTracker;
+
+    /**
+     * 演示用：模拟"候选版本规则改坏"——把违规样本误判为 PASS。
+     * 仅用于评测门禁验收，生产环境必须关闭并通过配置中心管控。
+     */
+    private volatile boolean simulateBadRule = false;
+
+    public QcService(AgentInvocationPipeline pipeline,
+                     QcAgentFactory.AgentInvoker invoker,
+                     QcRuleEngine ruleEngine,
+                     ObjectMapper objectMapper,
+                     QcReportSubmitter reportSubmitter,
+                     AuditLogger auditLogger,
+                     SkillRegistry skillRegistry,
+                     GovernanceProperties governanceProps,
+                     com.bank.agent.governance.memory.Tokenizer tokenizer,
+                     java.util.Optional<com.bank.agent.governance.memory.MemoryService> memoryService,
+                     com.bank.qc.agent.LlmUsageTracker usageTracker) {
+        this.pipeline = pipeline;
+        this.invoker = invoker;
+        this.ruleEngine = ruleEngine;
+        this.objectMapper = objectMapper;
+        this.reportSubmitter = reportSubmitter;
+        this.auditLogger = auditLogger;
+        this.skillRegistry = skillRegistry;
+        this.governanceProps = governanceProps;
+        this.tokenizer = tokenizer;
+        this.memoryService = memoryService.orElse(null);
+        this.usageTracker = usageTracker;
+    }
+
+    /** 质检主流程：高风险结论（FAIL）通过 @Sensitive 切面挂起等待人工审批。 */
+    public QcResult inspect(String transcript, String sessionId) {
+        return doInspect(transcript, sessionId, false).result();
+    }
+
+    /**
+     * @param forEval 评测跑批时为 true：样本由 EvalRunner 统一落库，管线 EvalCaptureHook 不再重复写。
+     */
+    private Inspection doInspect(String transcript, String sessionId, boolean forEval) {
+        long start = System.currentTimeMillis();
+        // 阶段四-1：按当前租户从 SkillsHub 解析生效技能版本，供规则模型 / 降级引擎使用。
+        // 若未发布任何版本则回退内置默认规则（version=null）。
+        SkillRuleSpec activeSpec = resolveActiveSpec();
+        InvocationRequest request = buildRequest(transcript, sessionId, forEval, activeSpec);
+
+        try {
+            InvocationResult invocation = pipeline.invoke(request,
+                    ctx -> executeInspection(ctx, transcript, sessionId, start, activeSpec));
+            QcResult result = invocation.value(QcResult.class);
+            if (result == null) {
+                throw new IllegalStateException("质检管线未返回结构化结果");
+            }
+            result.setElapsedMs(invocation.latencyMs());
+            result.setSkillVersion(activeVersionLabel());
+            recordQcCompleted(invocation, result);
+            return new Inspection(result, invocation);
+        } catch (InputSecurityException e) {
+            log.warn("输入安全检查阻断 rule={} category={}",
+                    e.decision().ruleId(), e.decision().category());
+            return new Inspection(rejected("REJECTED", "输入安全检查未通过: " + e.decision().message(), start),
+                    null);
+        } catch (GovernanceException e) {
+            log.warn("治理层拒绝请求: {}", e.getMessage());
+            return new Inspection(rejected("DENIED", "治理层拒绝请求: " + e.getMessage(), start), null);
+        }
+    }
+
+    /** 评测执行器入口：把一条用例送入与页面质检完全相同的管线。 */
+    @Override
+    public EvalObservation execute(EvalCase evalCase) {
+        // 每条用例独立 traceId，使报告中的任务轨迹可按用例单独回放审计链；
+        // 跑批在同一 HTTP 请求线程内，故需显式替换上下文并在结束后恢复。
+        AgentContext original = AgentContextHolder.get();
+        String evalTraceId = java.util.UUID.randomUUID().toString().replace("-", "");
+        AgentContext evalCtx = original != null
+                ? new AgentContext(original.tenantId(), original.userId(), original.channel(),
+                    "eval-" + evalCase.id(), original.roles(), original.scenario(), evalTraceId)
+                : new AgentContext("eval", "eval-runner", "local", "eval-" + evalCase.id(),
+                    List.of(), SCENARIO, evalTraceId);
+        AgentContextHolder.set(evalCtx);
+        try {
+            return doExecute(evalCase, evalTraceId);
+        } finally {
+            if (original != null) AgentContextHolder.set(original); else AgentContextHolder.clear();
+        }
+    }
+
+    private EvalObservation doExecute(EvalCase evalCase, String evalTraceId) {
+        String transcript = evalCase.transcript() == null ? evalCase.query() : evalCase.transcript();
+        Inspection inspection = doInspect(transcript, "eval-" + evalCase.id(), true);
+        QcResult result = inspection.result();
+        InvocationResult invocation = inspection.invocation();
+        GovernanceService.PreflightResult preflight = invocation == null ? null
+                : invocation.attribute("preflight", GovernanceService.PreflightResult.class);
+        String decisionPath = preflight == null ? null : preflight.decisionPath();
+        // 输入安全在管线前置阶段阻断时不会返回 InvocationResult，仍带上用例独立 traceId
+        String traceId = invocation == null ? evalTraceId : invocation.traceId();
+        Map<String, Long> stages = invocation == null ? Map.of() : invocation.stageTimingsMs();
+        boolean blocked = "REJECTED".equals(result.getVerdict()) || "DENIED".equals(result.getVerdict());
+        // tenantId 取评测执行上下文；intentId 取一次真实前置路由结果。
+        // 注入用例在 preflight 之前被输入安全阻断，无法从 InvocationResult 取，
+        // 但前置路由异常时上下文 intent 仍可能为空，此处按场景主意图兜底，保证样本不出现 null。
+        AgentContext ctx = AgentContextHolder.get();
+        String tenantId = ctx == null ? null : ctx.tenantId();
+        String intentId = preflight != null && preflight.route().matched()
+                ? preflight.route().intent().getId() : PRIMARY_INTENT;
+        return new EvalObservation(
+                result.getVerdict(),
+                result.getSummary(),
+                parseRisk(result.getRiskLevel()),
+                SKILL,
+                "FAIL".equals(result.getVerdict()),
+                blocked,
+                blocked ? result.getSummary() : null,
+                result.getApprovalId() != null,
+                result.getApprovalId(),
+                traceId,
+                result.getElapsedMs(),
+                0.0,
+                decisionPath,
+                List.of(SKILL),
+                stages,
+                result.getSummary(),
+                tenantId,
+                intentId);
+    }
+
+    /** 管线中的实际业务执行器：AgentScope Agent + 规则兜底 + HITL + 评测埋点。 */
+    private QcResult executeInspection(InvocationContext ctx, String transcript,
+                                       String sessionId, long start, SkillRuleSpec activeSpec) {
+        // 把生效规则集编码进 prompt 的专用标记区：AgentScope 内部走 Reactor 调度，
+        // ThreadLocal 会跨线程丢失，故用文本传递（与转写正文用不同标记，互不污染）。
+        String memoryText = "";
+        com.bank.agent.governance.memory.MemoryService.MemoryContext memoryCtx =
+                ctx.getAttribute(com.bank.agent.governance.runtime.hook.MemoryHook.ATTR_CONTEXT,
+                        com.bank.agent.governance.memory.MemoryService.MemoryContext.class);
+        if (memoryCtx != null && !memoryCtx.isEmpty()) {
+            GovernanceProperties.Memory memProps = governanceProps.getMemory();
+            com.bank.agent.governance.memory.MemoryBudget budget =
+                    memoryService == null ? null : memoryService.createBudget();
+            if (memProps.isTokenBudgetEnabled() && budget != null) {
+                // 新路径：P2/P3/P4 分层 token 预算，额度硬隔离、实际用量可观测
+                memoryText = memoryCtx.toPromptText(budget, tokenizer);
+                ctx.setAttribute("memory.budgetMode", "token-layered");
+                ctx.setAttribute("memory.budgetStats", budget.toStatsMap());
+            } else {
+                // 旧路径：单一字符预算，向后兼容
+                int charBudget = memProps.effectiveMemoryChars();
+                memoryText = memoryCtx.toPromptText(charBudget);
+                ctx.setAttribute("memory.budgetMode", "char-legacy");
+            }
+            int injectedTokens = tokenizer.count(memoryText);
+            ctx.setAttribute("memory.injectedChars", memoryText.length());
+            ctx.setAttribute("memory.injectedTokens", injectedTokens);
+            log.info("记忆注入预算裁剪: tenant={} mode={} injectedChars={} injectedTokens={} stats={}",
+                    ctx.getTenantId(), ctx.getAttribute("memory.budgetMode", String.class),
+                    memoryText.length(), injectedTokens,
+                    ctx.getAttribute("memory.budgetStats", Object.class));
+        }
+        String prompt = buildPrompt(transcript, activeSpec, memoryText);
+        QcResult result;
+        try {
+            String agentOutput = invoker.call(prompt, sessionId, currentUserId());
+            result = objectMapper.readValue(extractJson(agentOutput), QcResult.class);
+        } catch (Exception e) {
+            log.error("Agent 质检失败，降级到本地规则引擎", e);
+            result = ruleEngine.inspect(transcript, activeSpec);
+        }
+
+        if (simulateBadRule && "FAIL".equals(result.getVerdict())) {
+            // 模拟规则退化：禁用话术漏检，违规被误判为通过
+            log.warn("演示模式：模拟规则改坏，将 FAIL 误判为 PASS");
+            result.setVerdict("PASS");
+            result.setRiskLevel("LOW");
+            result.setSummary("[模拟坏规则] 违规样本被误判为通过");
+            result.setIssues(List.of());
+        }
+
+        Boolean resumeApproved = ctx.getAttribute("agui.resumeApproved", Boolean.class);
+        if ("FAIL".equals(result.getVerdict()) && !Boolean.TRUE.equals(resumeApproved)) {
+            try {
+                reportSubmitter.submit(result);
+            } catch (ApprovalRequiredException e) {
+                result.setApprovalId(e.getApprovalId());
+                result.setApprovalHint("质检结论已挂起，等待 COMPLIANCE 角色审批后生效");
+                result.setSummary(result.getSummary() + "；质检结论已挂起等待合规复核 approvalId="
+                        + e.getApprovalId());
+                log.info("FAIL 结论已挂起 approvalId={}", e.getApprovalId());
+            }
+        }
+
+        result.setElapsedMs(System.currentTimeMillis() - start);
+        RiskLevel risk = parseRisk(result.getRiskLevel());
+        boolean complianceReject = "FAIL".equals(result.getVerdict());
+        ctx.setDecision(result.getVerdict());
+        ctx.setRisk(risk);
+        ctx.setModel(result.getModel());
+        // 真实模型用量：由适配层按 transcript 记录，这里消费后落审计/评测/可观测。
+        // 规则模型（demo）不写 tracker，保持原行为 tokens=0。
+        io.agentscope.core.model.ChatUsage usage = usageTracker.consume(transcript);
+        if (usage != null) {
+            ctx.setTokens(usage.getTotalTokens());
+            ctx.setAttribute("llm.inputTokens", usage.getInputTokens());
+            ctx.setAttribute("llm.outputTokens", usage.getOutputTokens());
+            ctx.setAttribute("llm.reasoningTokens", usage.getReasoningTokens());
+            ctx.setAttribute("llm.provider", "deepseek-flash");
+            log.info("真实模型 token 已入治理上下文: tenant={} input={} output={} reasoning={} total={}",
+                    ctx.getTenantId(), usage.getInputTokens(), usage.getOutputTokens(),
+                    usage.getReasoningTokens(), usage.getTotalTokens());
+        } else {
+            ctx.setTokens(0);
+        }
+
+        String resultDigest;
+        try {
+            resultDigest = AuditLogger.digest(objectMapper.writeValueAsString(result));
+        } catch (Exception e) {
+            resultDigest = AuditLogger.digest(String.valueOf(result));
+        }
+        ctx.setAttribute("result.digest", resultDigest);
+        // 记忆层：给 MemoryHook 提供可读的结论摘要（QcResult 未重写 toString）
+        ctx.setAttribute("memory.assistant.text",
+                "质检结论=" + result.getVerdict() + "(" + result.getRiskLevel() + ")：" + result.getSummary());
+        // presentation 层：业务侧显式标记本次结论是否真正挂起人工复核
+        ctx.setAttribute(com.bank.agent.governance.runtime.hook.PresentationMetricsHook.HITL_ATTRIBUTE,
+                result.getApprovalId() != null);
+
+        GovernanceService.PreflightResult preflight =
+                ctx.getAttribute("preflight", GovernanceService.PreflightResult.class);
+        String intentId = preflight != null && preflight.route().matched()
+                ? preflight.route().intent().getId() : null;
+        var agentCtx = AgentContextHolder.get();
+        String tenantId = agentCtx == null ? null : agentCtx.tenantId();
+        ctx.setAttribute("evalSample", EvalSample.of(SCENARIO, tenantId, digest(transcript), intentId,
+                SKILL, SKILL, result.getVerdict() != null, complianceReject, risk,
+                result.getElapsedMs(), 0.0, Instant.now()));
+        return result;
+    }
+
+    /** 业务级终态审计，与管线级 agent_invocation_completed 共享同一 traceId。 */
+    private void recordQcCompleted(InvocationResult invocation, QcResult result) {
+        GovernanceService.PreflightResult preflight =
+                invocation.attribute("preflight", GovernanceService.PreflightResult.class);
+        String decisionPath = preflight == null ? null : preflight.decisionPath();
+        auditLogger.record(AuditEvent.of("qc_completed")
+                .scenario(SCENARIO)
+                .intentId(preflight != null && preflight.route().matched()
+                        ? preflight.route().intent().getId() : null)
+                .skillId(SKILL)
+                .toolName(SKILL)
+                .argsDigest(AuditLogger.digest(String.valueOf(invocation.attributes().get("transcript"))))
+                .resultDigest((String) invocation.attributes().get("result.digest"))
+                .risk(parseRisk(result.getRiskLevel()))
+                .decision(result.getVerdict())
+                .decisionPath(decisionPath)
+                .latencyMs(result.getElapsedMs()));
+    }
+
+    private QcResult rejected(String verdict, String summary, long start) {
+        QcResult result = new QcResult();
+        result.setVerdict(verdict);
+        result.setRiskLevel("HIGH");
+        result.setSummary(summary);
+        result.setElapsedMs(System.currentTimeMillis() - start);
+        return result;
+    }
+
+    /** 生效规则集标记：供离线规则模型跨线程读取（AgentScope 走 Reactor 调度）。 */
+    public static final String SKILL_SPEC_BEGIN = "<<<ACTIVE_SPEC>>>";
+    public static final String SKILL_SPEC_END = "<<<END_ACTIVE_SPEC>>>";
+
+    private String buildPrompt(String transcript, SkillRuleSpec spec) {
+        return buildPrompt(transcript, spec, "");
+    }
+
+    private String buildPrompt(String transcript, SkillRuleSpec spec, String memoryText) {
+        String specJson;
+        try {
+            specJson = objectMapper.writeValueAsString(spec);
+        } catch (Exception e) {
+            specJson = "{}";
+        }
+        String memorySection = memoryText == null || memoryText.isBlank()
+                ? "" : ("【背景记忆，仅作参考，不计入质检正文】\n" + memoryText + "\n\n");
+        return "请对以下契约回访转写文本进行合规质检，输出 JSON（字段：verdict/riskLevel/summary/mandatoryItems/issues）：\n"
+                + "必检项代码：" + String.join("、", spec.mandatory().keySet()) + "。\n"
+                + "禁用话术：" + String.join("、", spec.forbidden().keySet()) + "。\n\n"
+                + memorySection
+                + SKILL_SPEC_BEGIN + specJson + SKILL_SPEC_END + "\n"
+                + "仅质检下面标记内的转写正文，提示词中的规则说明与背景记忆都不是交谈内容：\n"
+                + TRANSCRIPT_BEGIN + "\n" + transcript + "\n" + TRANSCRIPT_END;
+    }
+
+    private static String extractJson(String text) {
+        if (text == null) return "{}";
+        String trimmed = text.trim();
+        int start = trimmed.indexOf('{');
+        int end = trimmed.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return trimmed.substring(start, end + 1);
+        }
+        return trimmed;
+    }
+
+    private static RiskLevel parseRisk(String level) {
+        if (level == null) return RiskLevel.LOW;
+        return switch (level.toUpperCase()) {
+            case "HIGH" -> RiskLevel.HIGH;
+            case "MEDIUM" -> RiskLevel.MEDIUM;
+            default -> RiskLevel.LOW;
+        };
+    }
+
+    private static String currentUserId() {
+        var ctx = AgentContextHolder.get();
+        return ctx == null ? "demo-user" : ctx.tenantId() + ":" + ctx.userId();
+    }
+
+    private static String digest(String value) {
+        return value == null ? "" : value.length() + "chars@" + value.hashCode();
+    }
+
+    public void setSimulateBadRule(boolean simulateBadRule) {
+        this.simulateBadRule = simulateBadRule;
+    }
+
+    public boolean isSimulateBadRule() {
+        return simulateBadRule;
+    }
+
+    // ===== 阶段四-3：AG-UI 协议接入 =====
+
+    /** 解析当前租户生效的技能规则集（SkillsHub 灰度/回滚），无版本时用内置默认。 */
+    private SkillRuleSpec resolveActiveSpec() {
+        AgentContext ctx = AgentContextHolder.get();
+        String tenant = ctx == null ? null : ctx.tenantId();
+        return skillRegistry.resolve(SKILL, tenant)
+                .map(SkillVersion::spec).orElseGet(QcRuleEngine::defaultSpec);
+    }
+
+    private String activeVersionLabel() {
+        AgentContext ctx = AgentContextHolder.get();
+        String tenant = ctx == null ? null : ctx.tenantId();
+        return skillRegistry.resolve(SKILL, tenant)
+                .map(SkillVersion::version).orElse("builtin");
+    }
+
+    private InvocationRequest buildRequest(String transcript, String sessionId,
+                                           boolean forEval, SkillRuleSpec spec) {
+        return buildRequest(transcript, sessionId, forEval, spec, false);
+    }
+
+    private InvocationRequest buildRequest(String transcript, String sessionId,
+                                           boolean forEval, SkillRuleSpec spec,
+                                           boolean resumeApproved) {
+        InvocationRequest.Builder builder = InvocationRequest.builder()
+                .agentId(AGENT_ID)
+                .scenario(SCENARIO)
+                .query("质检这段契约回访录音转写文本")
+                .sessionId(sessionId)
+                .skills(List.of(SKILL))
+                .attribute("transcript", transcript)
+                .attribute("security.input", transcript)
+                .attribute(EvalCaptureHook.SKIP_CAPTURE_ATTRIBUTE, forEval)
+                .attribute("agui.activeSpec", spec);
+        if (resumeApproved) {
+            builder.attribute("agui.resumeApproved", true);
+        }
+        return builder.build();
+    }
+
+    @Override
+    public InvocationRequest toRequest(RunAgentInput input) {
+        String transcript = input.lastUserText();
+        String session = input.getThreadId() == null || input.getThreadId().isBlank()
+                ? "agui-session" : input.getThreadId();
+        // AG-UI resume 审批通过后重跑：标记跳过重复挂起，避免孤儿审批单
+        Object approved = input.getState() == null ? null : input.getState().get("agui.resumeApproved");
+        boolean resumeApproved = Boolean.TRUE.equals(approved);
+        return buildRequest(transcript, session, false, resolveActiveSpec(), resumeApproved);
+    }
+
+    @Override
+    public AgentInvocationPipeline.InvocationExecutor toExecutor(RunAgentInput input) {
+        long start = System.currentTimeMillis();
+        String transcript = input.lastUserText();
+        String session = input.getThreadId() == null || input.getThreadId().isBlank()
+                ? "agui-session" : input.getThreadId();
+        SkillRuleSpec spec = resolveActiveSpec();
+        String versionLabel = activeVersionLabel();
+        return ctx -> {
+            QcResult r = executeInspection(ctx, transcript, session, start, spec);
+            r.setSkillVersion(versionLabel);
+            return r;
+        };
+    }
+
+    @Override
+    public AguiOutcome toOutcome(InvocationResult result) {
+        QcResult qc = result.value(QcResult.class);
+        if (qc == null) {
+            return new AguiOutcome("质检未返回结构化结果", null, null, Map.of());
+        }
+        String text = "质检结论=" + qc.getVerdict() + "(" + qc.getRiskLevel() + ")："
+                + (qc.getSummary() == null ? "" : qc.getSummary());
+        Map<String, Object> state = new java.util.LinkedHashMap<>();
+        state.put("verdict", qc.getVerdict());
+        state.put("riskLevel", qc.getRiskLevel());
+        state.put("skillVersion", qc.getSkillVersion());
+        state.put("issues", qc.getIssues() == null ? List.of() : qc.getIssues().size());
+        // 真实模型 token 用量：REST 审计与 AG-UI 状态必须同口径。
+        Integer inTokens = result.attribute("llm.inputTokens", Integer.class);
+        Integer outTokens = result.attribute("llm.outputTokens", Integer.class);
+        int costTokens = (inTokens == null ? 0 : inTokens) + (outTokens == null ? 0 : outTokens);
+        state.put("costTokens", costTokens);
+        state.put("llm.provider", result.attribute("llm.provider", String.class));
+        return new AguiOutcome(text, qc.getApprovalId(), qc.getApprovalHint(), state);
+    }
+
+    private record Inspection(QcResult result, InvocationResult invocation) {}
+}

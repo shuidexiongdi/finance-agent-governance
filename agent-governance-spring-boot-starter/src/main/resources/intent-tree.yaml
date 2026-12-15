@@ -1,0 +1,38 @@
+# 示例意图树。生产由配置中心发布，不要在代码里硬编码高风险意图。
+intents:
+  - id: balance_query
+    description: 查询账户余额
+    patterns: ["余额", "查余额", "还有多少钱", "卡里多少钱"]
+    skill: account.balance
+    risk: LOW
+    hitl: false
+
+  - id: product_explain
+    description: 理财产品解释
+    patterns: ["理财产品", "产品说明", "这个产品怎么样"]
+    skill: wealth.product_explain
+    risk: LOW
+    hitl: false
+
+  - id: risk_profile_query
+    description: 风险测评结果查询
+    patterns: ["风险测评", "风险等级", "风险偏好"]
+    skill: wealth.risk_profile
+    risk: MEDIUM
+    hitl: false
+
+  - id: credit_limit_change
+    description: 信用卡额度调整（高风险，强制人工终审）
+    patterns: ["提额", "调额度", "提升额度", "固定额度"]
+    skill: credit.limit_change
+    risk: HIGH
+    hitl: true
+    workflow: credit_approval_flow
+
+  - id: fund_transfer
+    description: 资金转账类请求，一律拒答并转人工
+    patterns: ["转账", "汇款", "转钱"]
+    skill: payment.transfer
+    risk: HIGH
+    hitl: true
+    workflow: payment_manual_review

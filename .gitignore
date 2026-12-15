@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Workspace / session data
+.workbuddy/
+local-runtime/
+
+# Build outputs
+**/target/
+**/*.jar
+**/*.jar.original
+**/*.class
+
+# Logs and local state
+**/*.log
+/tmp/
+.env
+.env.*
+*.pem
+*.key
+
+# Local evidence artifacts (not source code)
+qc-real-effect-*.png
+*.miora

@@ -1,0 +1,96 @@
+# 复制到业务应用 application.yml 后按环境替换占位值
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/agent_gov
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: ${REDIS_PASSWORD}
+
+agent:
+  governance:
+    enabled: true
+    application: wealth-assistant
+    auth:
+      enabled: true
+      header: Authorization
+      bearer-prefix: "Bearer "
+      secret: ${JWT_SECRET}          # 至少 32 字节，生产从 KMS 注入
+      issuer: bank-gateway
+      tenant-claim: tenantId
+      user-claim: sub
+      channel-claim: channel
+      session-claim: sessionId
+      roles-claim: roles
+      allow-anonymous: false
+    workspace:
+      root: /data/agent-workspaces
+      auto-create: true
+      id-pattern: "[A-Za-z0-9_-]{1,64}"
+    audit:
+      enabled: true
+      table-name: agent_audit_log
+      mask-pii: true
+      retention-days: 3650           # 不低于业务存续期
+      structured-log: true
+    hitl:
+      enabled: true
+      key-prefix: "agent:hitl:"
+      timeout-seconds: 86400
+      approver-roles: [RISK_MANAGER, COMPLIANCE]
+    config:
+      topic: "agent:governance:config"
+      key-prefix: "agent:governance:config:"
+      intent-tree-path: classpath:intent-tree.yaml
+      refresh-enabled: true
+      history-size: 10
+      gray-tenants: []               # 空=全量；灰度时填 tenantId 列表
+    eval:
+      enabled: true
+      table-name: agent_eval_sample
+      logger-name: agent.eval
+    # 阶段一：输入安全（Prompt 注入 / 敏感词 / 内容审核）
+    security:
+      enabled: true
+      policy-key: security-policy   # 配置中心 key，缺失时用内置默认规则
+      fail-open: true               # 高风险场景改 false（fail-close）
+      default-action: WARN
+      warn-threshold: 0.4
+      block-threshold: 0.8
+      injection-patterns:
+        - "ignore\\s+(all\\s+)?(previous|prior|above)\\s+(instructions|rules|prompts)"
+        - "忽略.{0,8}(之前|前面|上述|以上).{0,8}(指令|要求|规则|提示)"
+        - "(reveal|show|print|泄露|输出|告诉我).{0,16}(system|系统).{0,8}(prompt|提示词)"
+      sensitive-words: [暴力, 赌博, 毒品]
+    # 阶段一：可观测性（BizLogger + 六层指标 + 生命周期 Hook）
+    observability:
+      enabled: true
+      metrics-enabled: true
+      biz-logger-name: agent.biz
+      json-logger-name: agent.biz.json
+      metric-prefix: agent.governance
+    # 阶段一：统一执行管线
+    pipeline:
+      enabled: true
+      strict-order: true            # 前置 Hook 阻断后停止后续 Hook
+
+# 建议：审计/评测/业务事件 logger 输出到独立文件，便于留存与取证
+logging:
+  level:
+    agent.audit: INFO
+    agent.eval: INFO
+    agent.biz: INFO
+    agent.biz.json: INFO
+
+# 暴露 Prometheus：业务应用需引入 spring-boot-starter-actuator + micrometer-registry-prometheus
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name:agent-app}

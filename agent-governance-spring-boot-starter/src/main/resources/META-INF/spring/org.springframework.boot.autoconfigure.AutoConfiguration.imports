@@ -1,0 +1,2 @@
+com.bank.agent.governance.config.GovernanceAutoConfiguration
+com.bank.agent.governance.config.TenantIsolationAutoConfiguration

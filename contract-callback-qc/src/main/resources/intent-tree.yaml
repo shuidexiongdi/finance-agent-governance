@@ -1,0 +1,15 @@
+intents:
+  - id: contract_qc_inspect
+    description: 契约回访转写文本质检
+    patterns: ["质检", "回访质检", "契约回访", "检查回访", "录音质检"]
+    skill: qc.contract_review
+    risk: MEDIUM
+    hitl: false
+
+  - id: contract_qc_resubmit
+    description: 质检结论提交（高风险）
+    patterns: ["提交质检报告", "确认不通过", "冻结保单"]
+    skill: qc.submit_report
+    risk: HIGH
+    hitl: true
+    workflow: qc_compliance_review

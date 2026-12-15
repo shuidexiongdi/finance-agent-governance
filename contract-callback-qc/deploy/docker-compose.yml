@@ -1,0 +1,41 @@
+# 阶段三：真实 PostgreSQL + Redis 一键部署（用于本地验证 / 小规模生产）
+# 启动：docker compose -f deploy/docker-compose.yml up -d
+# 初始化：见 deploy/init.sh
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: qc-postgres
+    environment:
+      POSTGRES_DB: contract_qc
+      POSTGRES_USER: qc_app
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?请设置环境变量 PG_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../../agent-governance-spring-boot-starter/src/main/resources/db/pg-schema-per-tenant.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qc_app -d contract_qc"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: qc-redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请设置环境变量 REDIS_PASSWORD}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?请设置环境变量 REDIS_PASSWORD}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  redisdata:

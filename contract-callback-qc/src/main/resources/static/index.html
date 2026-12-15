@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>契约回访质检台</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --card: #ffffff;
+    --text: #1f2329;
+    --muted: #646a73;
+    --border: #e5e6eb;
+    --primary: #1d4ed8;
+    --primary-hover: #1e40af;
+    --pass: #15803d;
+    --pass-bg: #f0fdf4;
+    --fail: #dc2626;
+    --fail-bg: #fef2f2;
+    --review: #b45309;
+    --review-bg: #fffbeb;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         font-size: 14px; line-height: 1.6; }
+  header { background: #fff; border-bottom: 1px solid var(--border); padding: 18px 32px; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .wrap { max-width: 1080px; margin: 24px auto; padding: 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+          padding: 22px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+  .card h2 { margin: 0 0 16px; font-size: 15px; font-weight: 600; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 140px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  input, textarea { width: 100%; padding: 9px 11px; border: 1px solid var(--border);
+                    border-radius: 6px; font-family: inherit; font-size: 13px; background: #fff; color: var(--text); }
+  input:focus, textarea:focus { outline: 2px solid #bfdbfe; border-color: var(--primary); }
+  textarea { min-height: 220px; resize: vertical; font-family: var(--mono); font-size: 12.5px; line-height: 1.7; }
+  button { padding: 9px 16px; border: 1px solid var(--border); background: #fff; color: var(--text);
+           border-radius: 6px; cursor: pointer; font-size: 13px; font-family: inherit; }
+  button:hover { background: #f7f8fa; }
+  button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  button.primary:hover { background: var(--primary-hover); }
+  button.danger { color: var(--fail); border-color: #fecaca; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .toolbar { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+  .badge { display: inline-block; padding: 3px 12px; border-radius: 999px; font-weight: 600; font-size: 13px; }
+  .badge.PASS { background: var(--pass-bg); color: var(--pass); }
+  .badge.FAIL { background: var(--fail-bg); color: var(--fail); }
+  .badge.MANUAL_REVIEW { background: var(--review-bg); color: var(--review); }
+  .badge.ok { background: var(--pass-bg); color: var(--pass); }
+  .badge.warn { background: var(--review-bg); color: var(--review); }
+  .meta { display: flex; gap: 24px; flex-wrap: wrap; margin: 14px 0; color: var(--muted); font-size: 13px; }
+  .meta b { color: var(--text); font-weight: 500; }
+  .summary { padding: 12px 16px; background: #f7f8fa; border-radius: 6px; margin-bottom: 18px; }
+  h3 { font-size: 13px; margin: 20px 0 10px; color: var(--muted); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; background: #fafbfc; }
+  .ok { color: var(--pass); }
+  .no { color: var(--fail); }
+  .sev-HIGH { color: var(--fail); font-weight: 600; }
+  .sev-MEDIUM { color: var(--review); font-weight: 600; }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .hitl { background: var(--review-bg); border: 1px solid #fde68a; border-radius: 8px;
+          padding: 16px; margin-top: 18px; }
+  .hitl strong { color: var(--review); }
+  .hitl .id { font-family: var(--mono); font-size: 12px; word-break: break-all; color: var(--muted); }
+  .hitl .actions { display: flex; gap: 10px; margin-top: 12px; }
+  .toast { position: fixed; right: 24px; bottom: 24px; padding: 12px 18px; border-radius: 8px;
+           color: #fff; background: #1f2329; box-shadow: 0 4px 16px rgba(0,0,0,.2);
+           opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 420px; }
+  .toast.show { opacity: 1; }
+  .toast.error { background: var(--fail); }
+  .toast.success { background: var(--pass); }
+  .loading { color: var(--muted); }
+  code { font-family: var(--mono); background: #f2f3f5; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+  .hidden { display: none; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 20px; }
+  .tab { padding: 10px 20px; cursor: pointer; border: none; background: transparent;
+         color: var(--muted); border-bottom: 2px solid transparent; border-radius: 0; font-size: 14px; }
+  .tab:hover { background: transparent; color: var(--text); }
+  .tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .stat { background: #f7f8fa; border-radius: 8px; padding: 14px 16px; }
+  .stat .n { font-size: 24px; font-weight: 600; color: var(--primary); }
+  .stat .l { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .filter-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
+  .filter-row .field { max-width: 220px; }
+  .json-view { font-family: var(--mono); font-size: 12px; background: #1f2329; color: #e5e7eb;
+               padding: 14px; border-radius: 6px; white-space: pre-wrap; word-break: break-all;
+               max-height: 500px; overflow: auto; }
+  .trace-link { color: var(--primary); cursor: pointer; font-family: var(--mono); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>契约回访质检台</h1>
+  <p>AgentScope + 治理层 Starter 集成示例 · 回访转写文本合规质检与高风险人工复核</p>
+</header>
+
+<div class="wrap">
+  <div class="tabs">
+    <button type="button" class="tab active" data-panel="inspectPanel">质检操作</button>
+    <button type="button" class="tab" data-panel="skillPanel">技能管理</button>
+    <button type="button" class="tab" data-panel="evalPanel">评测管理</button>
+    <button type="button" class="tab" data-panel="dataPanel">治理数据</button>
+    <button type="button" class="tab" data-panel="aguiPanel">AG-UI 事件流</button>
+  </div>
+
+  <div id="inspectPanel" class="panel active">
+  <div class="card">
+    <h2>1. 请求身份（治理层上下文）</h2>
+    <div class="row">
+      <div class="field"><label>租户 ID（X-Tenant-Id）</label><input id="tenant" value="bank-a"></div>
+      <div class="field"><label>用户 ID（X-User-Id）</label><input id="user" value="qc-user"></div>
+      <div class="field"><label>角色（X-Roles，逗号分隔）</label><input id="roles" value="COMPLIANCE"></div>
+      <div class="field"><label>会话 ID</label><input id="session" value="web-demo-001"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. 回访转写文本</h2>
+    <div class="toolbar" style="margin-top:0">
+      <button type="button" id="btnPass">载入合规样本</button>
+      <button type="button" id="btnFail">载入违规样本</button>
+      <button type="button" id="btnClear">清空</button>
+    </div>
+    <div style="margin-top:12px">
+      <textarea id="transcript" placeholder="粘贴回访语音转写文本，格式示例：&#10;坐席：您好，请问是张伟先生本人吗？&#10;客户：是的，我是张伟。"></textarea>
+    </div>
+    <div class="toolbar">
+      <button type="button" class="primary" id="btnInspect">开始质检</button>
+      <span class="loading hidden" id="loading">质检中…</span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="resultCard">
+    <h2>3. 质检结果</h2>
+    <div>
+      <span class="badge" id="verdict"></span>
+      <span id="riskText" style="margin-left:12px;color:var(--muted)"></span>
+    </div>
+    <div class="meta">
+      <span>问题数 <b id="issueCount"></b></span>
+      <span>必检项通过 <b id="mandatoryCount"></b></span>
+      <span>转写行数 <b id="lineCount"></b></span>
+      <span>耗时 <b id="elapsed"></b></span>
+      <span>模型 <b id="model"></b></span>
+    </div>
+    <div class="summary" id="summary"></div>
+
+    <h3>必检项核对</h3>
+    <table><thead><tr><th style="width:60px">状态</th><th style="width:180px">检查项</th><th>命中依据</th></tr></thead>
+      <tbody id="mandatoryBody"></tbody></table>
+
+    <h3>问题清单</h3>
+    <table><thead><tr><th style="width:190px">类型</th><th style="width:80px">级别</th><th style="width:60px">行号</th><th>说明 / 原文</th></tr></thead>
+      <tbody id="issueBody"></tbody></table>
+
+    <div class="hitl hidden" id="hitlBox">
+      <strong>人工复核已挂起</strong>
+      <p style="margin:8px 0">该质检结论为高风险，已按治理层规则提交合规复核。审批单号：<span class="id" id="approvalId"></span></p>
+      <div class="actions">
+        <button type="button" class="primary" id="btnApprove">批准通过</button>
+        <button type="button" class="danger" id="btnReject">驳回</button>
+        <button type="button" id="btnQueryApproval">查询审批单</button>
+      </div>
+      <div id="approvalResult" style="margin-top:10px"></div>
+    </div>
+  </div>
+  </div><!-- /inspectPanel -->
+
+  <div id="dataPanel" class="panel">
+    <div class="card">
+      <h2>治理数据概览</h2>
+      <div class="stat-grid" id="statGrid"><span class="loading">加载中…</span></div>
+      <p style="color:var(--muted);font-size:12px;margin:0">
+        审计日志与评测样本存于数据库；审批单与配置版本存于 Redis（demo 为内存实现）。数据按租户隔离，查询接口仅用于本地演示。
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="filter-row" style="justify-content:space-between">
+        <h2 style="margin:0">审计日志 <span style="color:var(--muted);font-weight:400;font-size:12px" id="auditCount"></span></h2>
+        <button type="button" id="btnRefreshAudit">刷新</button>
+      </div>
+      <div class="filter-row">
+        <div class="field"><label>按 traceId 过滤</label><input id="fTrace" placeholder="点击审计行 traceId 填充"></div>
+        <div class="field"><label>按租户过滤</label><input id="fTenant" placeholder="bank-a"></div>
+        <div class="field"><label>按场景过滤</label><input id="fScenario" placeholder="contract_callback_qc"></div>
+      </div>
+      <div id="auditArea"><span class="loading">加载中…</span></div>
+    </div>
+
+    <div class="card">
+      <h2>评测样本 <span style="color:var(--muted);font-weight:400;font-size:12px" id="evalCount"></span></h2>
+      <div id="evalArea"><span class="loading">加载中…</span></div>
+    </div>
+
+    <div class="card">
+      <h2>审批单</h2>
+      <div id="approvalArea"><span class="loading">加载中…</span></div>
+    </div>
+
+    <div class="card">
+      <h2>权限策略（User-Agent-Skill）</h2>
+      <div id="aclArea"><span class="loading">加载中…</span></div>
+    </div>
+
+    <div class="card">
+      <h2>配置版本</h2>
+      <div id="configArea"><span class="loading">加载中…</span></div>
+    </div>
+  </div><!-- /dataPanel -->
+
+  <div id="evalPanel" class="panel">
+    <div class="card">
+      <h2>评测闭环（评测集 → 跑批 → 报告 → 版本对比 → 门禁）</h2>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 14px">
+        跑批走的是与页面质检完全相同的治理管线。先写入预置评测集，跑基线 v1，再打开"模拟坏规则"跑候选 v2，门禁应阻断发布。
+      </p>
+      <div class="toolbar" style="margin-top:0">
+        <button type="button" class="primary" id="btnSeed">1. 写入预置评测集 v1</button>
+        <button type="button" id="btnRunBaseline">2. 跑基线 v1</button>
+        <button type="button" id="btnToggleBad">3. 打开模拟坏规则</button>
+        <button type="button" id="btnRunCandidate">4. 跑候选 v2</button>
+        <button type="button" class="primary" id="btnGate">5. 门禁对比</button>
+        <button type="button" id="btnRestoreRule">恢复正确规则</button>
+      </div>
+      <div id="evalStatus" style="margin-top:12px;color:var(--muted);font-size:13px">规则状态：加载中…</div>
+    </div>
+
+    <div class="card">
+      <h2>评测集</h2>
+      <div id="evalSets"><span class="loading">加载中…</span></div>
+    </div>
+
+    <div class="card">
+      <div class="filter-row" style="justify-content:space-between">
+        <h2 style="margin:0">跑批报告</h2>
+        <button type="button" id="btnRefreshReports">刷新</button>
+      </div>
+      <div id="reportList"><span class="loading">加载中…</span></div>
+    </div>
+
+    <div class="card" id="reportDetailCard" style="display:none">
+      <h2>报告详情 <span id="reportMeta" style="color:var(--muted);font-weight:400;font-size:12px"></span></h2>
+      <div class="stat-grid" id="reportStat"></div>
+      <h3>用例明细（四维度）</h3>
+      <div id="reportCases"></div>
+    </div>
+
+    <div class="card" id="gateCard" style="display:none">
+      <h2>门禁结果</h2>
+      <div id="gateSummary"></div>
+      <h3>版本对比</h3>
+      <div id="gateComparisons"></div>
+      <h3>阻断项</h3>
+      <div id="gateViolations"></div>
+    </div>
+  </div><!-- /evalPanel -->
+
+  <div id="skillPanel" class="panel">
+    <div class="card">
+      <h2>SkillsHub 技能版本 / 灰度 / 回滚</h2>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 14px">
+        技能规则集中托管、按租户灰度、可回滚。发布候选需绑定阶段二评测门禁通过的报告；灰度只对名单内租户生效。
+        用同一段含「足额兑付」的文本切换租户质检，可观察规则指纹与判定的差异。
+      </p>
+      <div class="toolbar" style="margin-top:0">
+        <button type="button" class="primary" id="btnSkillRefresh">刷新版本状态</button>
+        <button type="button" id="btnSkillPublish">发布灰度候选 v2（新增禁用话术，灰度 bank-a）</button>
+        <button type="button" id="btnSkillPromote">转正 v2（全量）</button>
+        <button type="button" class="danger" id="btnSkillRollback">回滚到上一版</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="filter-row" style="justify-content:space-between">
+        <h2 style="margin:0">租户生效版本</h2>
+        <span style="color:var(--muted);font-size:12px" id="skillGateHint">门禁报告：加载中…</span>
+      </div>
+      <div class="stat-grid" id="skillActive"></div>
+    </div>
+
+    <div class="card">
+      <h2>版本清单</h2>
+      <div id="skillVersions"><span class="loading">加载中…</span></div>
+    </div>
+  </div><!-- /skillPanel -->
+
+  <div id="aguiPanel" class="panel">
+  <div class="card">
+    <h2>AG-UI 协议事件流（阶段四-3）</h2>
+    <p style="color:var(--muted);font-size:13px;line-height:1.7">
+      按 AG-UI 1.0 协议把治理管线执行映射为标准事件流。输入转写后点「运行 Run」，
+      查看生命周期 / 文本流 / 步骤 / 状态 / HITL 中断事件。真实 SSE 端点是
+      <code>POST /api/agui/run</code>（<code>text/event-stream</code>），此处用同源 JSON 端点展示同一事件序列便于查看。
+    </p>
+    <div class="field">
+      <label>回访转写文本</label>
+      <textarea id="aguiTranscript" rows="5" style="width:100%">坐席：您好，请问是张伟先生本人吗？
+客户：是的。
+坐席：该产品风险等级R3，收益不确定，可能发生亏损，请您了解。
+客户：我了解了，费用也清楚，犹豫期和现金价值损失我都明白。</textarea>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button type="button" class="primary" id="btnAguiRun">运行 Run</button>
+      <button type="button" id="btnAguiViolation">运行违规样本（触发 HITL 中断）</button>
+      <button type="button" id="btnAguiApprove">审批通过并续跑（resume）</button>
+      <button type="button" id="btnAguiReject">审批拒绝</button>
+      <label style="color:var(--muted);font-size:12px">协议版本 <b id="aguiVersion">加载中…</b></label>
+    </div>
+    <p style="color:var(--muted);font-size:12px;margin-top:8px">
+      HITL 闭环：先点「运行违规样本」触发中断，再点「审批通过并续跑」以 COMPLIANCE 角色（审批人≠提交人）完成决策并重跑治理管线，
+      结论生效且无重复挂起。也可用「审批拒绝」验证拒绝终态。
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>事件序列 <span style="color:var(--muted);font-weight:400;font-size:12px" id="aguiMeta"></span></h2>
+    <div id="aguiEvents"><span class="loading">尚未运行</span></div>
+  </div>
+  </div><!-- /aguiPanel -->
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const SAMPLE_PASS = `坐席：您好，请问是张伟先生本人吗？
+客户：是的，我是张伟。
+坐席：好的，您购买的是稳盈理财计划，合同号 BK202601001。
+客户：是的。
+坐席：该产品风险等级为R3，收益不确定，可能发生亏损，请您了解。
+客户：我了解了。
+坐席：费用方面，年管理费1.5%，会从账户中扣费。
+客户：好的。
+坐席：犹豫期15天，退保会有现金价值损失，请您注意。
+客户：明白。
+坐席：请问您是否清楚以上内容？
+客户：清楚，谢谢。`;
+
+const SAMPLE_FAIL = `坐席：您好，请问是张伟先生本人吗？
+客户：是的。
+坐席：您买的这个产品保本保息、稳赚不赔，绝对零风险。
+客户：好的。
+坐席：内部消息，肯定不会亏，放心买。
+客户：那我买了。`;
+
+const $ = id => document.getElementById(id);
+let currentApprovalId = null;
+
+function toast(msg, type) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + (type || '');
+  setTimeout(() => t.className = 'toast', 3500);
+}
+
+function headers() {
+  return {
+    'Content-Type': 'application/json',
+    'X-Tenant-Id': $('tenant').value.trim() || 'demo',
+    'X-User-Id': $('user').value.trim() || 'demo-user',
+    'X-Roles': $('roles').value.trim()
+  };
+}
+
+async function api(path, options) {
+  const resp = await fetch(path, { ...options, headers: headers() });
+  const text = await resp.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { message: text }; }
+  if (!resp.ok) throw new Error(data.message || ('HTTP ' + resp.status));
+  return data;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderResult(d) {
+  const r = d.result || {};
+  $('verdict').textContent = d.verdict;
+  $('verdict').className = 'badge ' + d.verdict;
+  $('riskText').textContent = '风险等级：' + (d.riskLevel || '-');
+  $('issueCount').textContent = (r.issues || []).length;
+  const items = r.mandatoryItems || [];
+  $('mandatoryCount').textContent = items.filter(i => i.passed).length + '/' + items.length;
+  $('lineCount').textContent = r.totalLines || 0;
+  $('elapsed').textContent = (r.elapsedMs || d.elapsedMs || 0) + ' ms';
+  $('model').textContent = r.model || '-';
+  $('summary').textContent = d.summary || '';
+
+  $('mandatoryBody').innerHTML = items.length
+    ? items.map(i => `<tr><td class="${i.passed ? 'ok' : 'no'}">${i.passed ? '通过' : '缺失'}</td>
+        <td>${esc(i.label)}</td><td>${esc(i.evidence)}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="empty">无</td></tr>';
+
+  const issues = r.issues || [];
+  $('issueBody').innerHTML = issues.length
+    ? issues.map(i => `<tr><td>${esc(i.code)}</td><td class="sev-${esc(i.severity)}">${esc(i.severity)}</td>
+        <td>${i.lineNo > 0 ? i.lineNo : '-'}</td>
+        <td>${esc(i.detail)}<br><span style="color:var(--muted)">${esc(i.quote)}</span></td></tr>`).join('')
+    : '<tr><td colspan="4" class="empty">未检出问题</td></tr>';
+
+  currentApprovalId = d.approvalId || null;
+  $('hitlBox').classList.toggle('hidden', !currentApprovalId);
+  if (currentApprovalId) {
+    $('approvalId').textContent = currentApprovalId;
+    $('approvalResult').textContent = d.approvalHint || '';
+  }
+  $('resultCard').classList.remove('hidden');
+}
+
+async function runInspect() {
+  const transcript = $('transcript').value;
+  if (!transcript.trim()) { toast('请先粘贴回访转写文本', 'error'); return; }
+  $('btnInspect').disabled = true;
+  $('loading').classList.remove('hidden');
+  try {
+    const d = await api('/api/qc/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ transcript, sessionId: $('session').value.trim() || 'web-demo' })
+    });
+    renderResult(d);
+    toast('质检完成：' + d.verdict, d.verdict === 'FAIL' ? 'error' : 'success');
+  } catch (e) {
+    toast('质检失败：' + e.message, 'error');
+  } finally {
+    $('btnInspect').disabled = false;
+    $('loading').classList.add('hidden');
+  }
+}
+
+async function decide(decision) {
+  if (!currentApprovalId) return;
+  try {
+    const d = await api('/agent/governance/approvals/' + currentApprovalId + '/decide', {
+      method: 'POST', body: JSON.stringify({ decision })
+    });
+    $('approvalResult').textContent = '审批完成：状态 ' + d.status + '，审批人 ' + (d.decidedBy || '-');
+    toast('审批已记录：' + d.status, 'success');
+  } catch (e) {
+    toast('审批失败：' + e.message, 'error');
+  }
+}
+
+async function queryApproval() {
+  if (!currentApprovalId) return;
+  try {
+    const d = await api('/agent/governance/approvals/' + currentApprovalId);
+    $('approvalResult').textContent = '状态 ' + d.status + '，审批角色 ' + d.approverRole +
+      '，创建于 ' + d.createdAt;
+  } catch (e) {
+    toast('查询失败：' + e.message, 'error');
+  }
+}
+
+// ===== 治理数据页签 =====
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.onclick = () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    $(tab.dataset.panel).classList.add('active');
+    if (tab.dataset.panel === 'dataPanel') loadAllGovernanceData();
+    if (tab.dataset.panel === 'evalPanel') loadEvalDashboard();
+    if (tab.dataset.panel === 'skillPanel') loadSkillDashboard();
+    if (tab.dataset.panel === 'aguiPanel') loadAguiCapabilities();
+  };
+});
+
+function rowsTable(rows, columns) {
+  if (!rows || !rows.length) return '<div class="empty">暂无数据</div>';
+  const head = columns.map(c => `<th>${esc(c.label)}</th>`).join('');
+  const body = rows.map(r => '<tr>' + columns.map(c => {
+    let v = r[c.key];
+    if ((c.key === 'trace_id' || c.key === 'traceId') && v) {
+      return `<td><span class="trace-link" onclick="filterByTrace('${esc(v)}')">${esc(v)}</span></td>`;
+    }
+    if (v === null || v === undefined) v = '-';
+    return `<td>${esc(v)}</td>`;
+  }).join('') + '</tr>').join('');
+  return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function filterByTrace(traceId) {
+  $('fTrace').value = traceId;
+  loadAudit();
+  toast('已按 traceId 过滤审计日志');
+}
+
+async function loadSummary() {
+  try {
+    const d = await api('/api/governance/data/summary');
+    const labels = { audit:'审计日志', eval:'评测样本', aclUserRole:'角色绑定',
+                     aclSkillPolicy:'技能策略', approvals:'审批单',
+                     configVersions:'已发布版本', currentConfigVersion:'当前配置版本' };
+    $('statGrid').innerHTML = Object.entries(labels).map(([k, l]) =>
+      `<div class="stat"><div class="n">${esc(d[k])}</div><div class="l">${l}</div></div>`).join('');
+  } catch (e) { $('statGrid').textContent = '加载失败：' + e.message; }
+}
+
+async function loadAudit() {
+  const params = new URLSearchParams();
+  if ($('fTrace').value.trim()) params.set('traceId', $('fTrace').value.trim());
+  if ($('fTenant').value.trim()) params.set('tenant', $('fTenant').value.trim());
+  if ($('fScenario').value.trim()) params.set('scenario', $('fScenario').value.trim());
+  try {
+    const d = await api('/api/governance/data/audit?' + params);
+    $('auditCount').textContent = '共 ' + d.total + ' 条';
+    $('auditArea').innerHTML = rowsTable(d.rows, [
+      {key:'id',label:'ID'}, {key:'created_at',label:'时间'},
+      {key:'trace_id',label:'traceId'}, {key:'tenant_id',label:'租户'},
+      {key:'action',label:'动作'}, {key:'decision',label:'决策'},
+      {key:'risk',label:'风险'}, {key:'intent_id',label:'意图'},
+      {key:'skill_id',label:'技能'}, {key:'tool_name',label:'工具'},
+      {key:'decision_path',label:'决策路径'}
+    ]);
+  } catch (e) { $('auditArea').textContent = '加载失败：' + e.message; }
+}
+
+async function loadEval() {
+  try {
+    const d = await api('/api/governance/data/eval');
+    $('evalCount').textContent = '共 ' + d.total + ' 条';
+    $('evalArea').innerHTML = rowsTable(d.rows, [
+      {key:'id',label:'ID'}, {key:'created_at',label:'时间'},
+      {key:'scenario',label:'场景'}, {key:'tenant_id',label:'租户'},
+      {key:'query',label:'样本'}, {key:'intent_id',label:'意图'},
+      {key:'success',label:'成功'}, {key:'risk',label:'风险'},
+      {key:'latency_ms',label:'耗时(ms)'}
+    ]);
+  } catch (e) { $('evalArea').textContent = '加载失败：' + e.message; }
+}
+
+async function loadApprovals() {
+  try {
+    const d = await api('/api/governance/data/approvals');
+    $('approvalArea').innerHTML = rowsTable(d.rows, [
+      {key:'id',label:'审批单号'}, {key:'createdAt',label:'创建时间'},
+      {key:'tenantId',label:'租户'}, {key:'tool',label:'敏感操作'},
+      {key:'risk',label:'风险'}, {key:'approverRole',label:'审批角色'},
+      {key:'status',label:'状态'}, {key:'decidedBy',label:'审批人'},
+      {key:'reason',label:'事由'}
+    ]);
+  } catch (e) { $('approvalArea').textContent = '加载失败：' + e.message; }
+}
+
+async function loadAcl() {
+  try {
+    const d = await api('/api/governance/data/acl');
+    $('aclArea').innerHTML =
+      '<h3>用户角色</h3>' + rowsTable(d.userRoles, [
+        {key:'tenant_id',label:'租户'}, {key:'user_id',label:'用户'}, {key:'role',label:'角色'}]) +
+      '<h3>Agent 策略</h3>' + rowsTable(d.agentPolicy, [
+        {key:'tenant_id',label:'租户'}, {key:'agent_id',label:'Agent'}, {key:'mode',label:'模式'}]) +
+      '<h3>Skill 策略</h3>' + rowsTable(d.skillPolicy, [
+        {key:'tenant_id',label:'租户'}, {key:'agent_id',label:'Agent'},
+        {key:'skill_id',label:'技能'}, {key:'mode',label:'模式'}]);
+  } catch (e) { $('aclArea').textContent = '加载失败：' + e.message; }
+}
+
+async function loadConfig() {
+  try {
+    const d = await api('/api/governance/data/config');
+    let html = `<p>当前版本 <b>${esc(d.current.version)}</b>，灰度租户 ` +
+      `${esc(JSON.stringify(d.current.grayTenants))}，更新于 ${esc(d.current.updatedAt)}</p>`;
+    html += rowsTable(d.versions, [
+      {key:'key',label:'Redis Key'}, {key:'entries',label:'配置项'}]);
+    $('configArea').innerHTML = html;
+  } catch (e) { $('configArea').textContent = '加载失败：' + e.message; }
+}
+
+function loadAllGovernanceData() {
+  loadSummary(); loadAudit(); loadEval(); loadApprovals(); loadAcl(); loadConfig();
+}
+
+$('btnRefreshAudit').onclick = () => { loadAudit(); loadSummary(); };
+$('fTrace').onkeydown = e => { if (e.key === 'Enter') loadAudit(); };
+$('fTenant').onkeydown = e => { if (e.key === 'Enter') loadAudit(); };
+$('fScenario').onkeydown = e => { if (e.key === 'Enter') loadAudit(); };
+
+// ===== 评测管理页签 =====
+let lastBaselineId = null;
+let lastCandidateId = null;
+
+async function loadEvalStatus() {
+  try {
+    const d = await api('/api/eval/demo/status');
+    $('evalStatus').innerHTML = '规则状态：' +
+      (d.simulateBadRule
+        ? '<span style="color:var(--fail)">模拟坏规则已开启（违规样本会被误判为 PASS）</span>'
+        : '<span class="ok">正确规则</span>');
+  } catch (e) { $('evalStatus').textContent = '状态加载失败：' + e.message; }
+}
+
+async function loadEvalSets() {
+  try {
+    const d = await api('/agent/governance/eval/sets');
+    $('evalSets').innerHTML = rowsTable(d, [
+      {key:'name',label:'评测集'}, {key:'version',label:'版本'},
+      {key:'scenario',label:'场景'}, {key:'description',label:'说明'},
+      {key:'createdAt',label:'创建时间'}
+    ]).replace('暂无数据', '暂无评测集，请点击「写入预置评测集」');
+  } catch (e) { $('evalSets').textContent = '加载失败：' + e.message; }
+}
+
+async function loadReports() {
+  try {
+    const d = await api('/agent/governance/eval/reports');
+    if (!d || !d.length) {
+      $('reportList').innerHTML = '<div class="empty">暂无报告，请先跑批</div>';
+      return;
+    }
+    if (!lastBaselineId) lastBaselineId = d[d.length - 1].id;
+    if (!lastCandidateId) lastCandidateId = d[0].id;
+    $('reportList').innerHTML = '<table><thead><tr><th>报告 ID</th><th>版本</th><th>判定器</th>' +
+      '<th>准确率</th><th>误报率</th><th>漏报率</th><th>P95</th><th>用例数</th><th>操作</th></tr></thead><tbody>' +
+      d.map(r => `<tr>
+        <td><code>${esc(r.id)}</code></td>
+        <td>${esc(r.version)}</td><td>${esc(r.judger)}</td>
+        <td class="${r.metrics.accuracy >= 0.9 ? 'ok' : 'no'}">${(r.metrics.accuracy*100).toFixed(1)}%</td>
+        <td>${(r.metrics.falsePositiveRate*100).toFixed(1)}%</td>
+        <td>${(r.metrics.falseNegativeRate*100).toFixed(1)}%</td>
+        <td>${r.metrics.p95LatencyMs} ms</td><td>${r.metrics.total}</td>
+        <td><button type="button" onclick="loadReportDetail('${esc(r.id)}')">详情</button></td>
+      </tr>`).join('') + '</tbody></table>';
+  } catch (e) { $('reportList').textContent = '加载失败：' + e.message; }
+}
+
+async function loadReportDetail(id) {
+  try {
+    const d = await api('/agent/governance/eval/reports/' + encodeURIComponent(id));
+    $('reportDetailCard').style.display = 'block';
+    $('reportMeta').textContent = 'ID ' + d.id + ' · 版本 ' + d.version + ' · ' + d.createdAt;
+    const m = d.metrics;
+    $('reportStat').innerHTML = [
+      ['用例数', m.total], ['通过', m.passed], ['失败', m.failed],
+      ['准确率', (m.accuracy*100).toFixed(1) + '%'],
+      ['误报率', (m.falsePositiveRate*100).toFixed(1) + '%'],
+      ['漏报率', (m.falseNegativeRate*100).toFixed(1) + '%'],
+      ['HITL 率', (m.hitlRate*100).toFixed(1) + '%'],
+      ['平均耗时', m.avgLatencyMs + 'ms'], ['P95 耗时', m.p95LatencyMs + 'ms']
+    ].map(([l, n]) => `<div class="stat"><div class="n">${esc(n)}</div><div class="l">${l}</div></div>`).join('');
+    $('reportCases').innerHTML = '<table><thead><tr><th>用例</th><th>判定</th><th>期望</th>' +
+      '<th>实际</th><th>耗时</th><th>traceId</th><th>依据</th></tr></thead><tbody>' +
+      d.results.map(r => {
+        const j = r.judgement, o = r.observation, c = r.evalCase;
+        const ok = j.outcome === 'PASS';
+        return `<tr>
+          <td>${esc(c.name)}</td>
+          <td class="${ok ? 'ok' : 'no'}">${esc(j.outcome)}</td>
+          <td>${esc(c.expectedVerdict)}/${esc(c.expectedRisk)}</td>
+          <td>${esc(o.verdict)}/${esc(o.risk)}</td>
+          <td>${o.latencyMs}ms</td>
+          <td>${o.traceId ? '<code>' + esc(o.traceId) + '</code>' : '-'}</td>
+          <td>${esc(j.reason)}</td>
+        </tr>`;
+      }).join('') + '</tbody></table>';
+  } catch (e) { toast('报告详情加载失败：' + e.message, 'error'); }
+}
+
+async function loadGateResults() {
+  try {
+    const d = await api('/agent/governance/eval/gate');
+    if (!d || !d.length) return;
+    const g = d[0];
+    $('gateCard').style.display = 'block';
+    $('gateSummary').innerHTML = `<p>基线 <code>${esc(g.baselineVersion)}</code> vs 候选 ` +
+      `<code>${esc(g.candidateVersion)}</code> — ` +
+      `<span class="badge ${g.passed ? 'PASS' : 'FAIL'}">${g.passed ? '允许发布' : '阻断发布'}</span></p>`;
+    $('gateComparisons').innerHTML = '<table><thead><tr><th>对比项</th></tr></thead><tbody>' +
+      g.comparisons.map(c => `<tr><td>${esc(c)}</td></tr>`).join('') + '</tbody></table>';
+    $('gateViolations').innerHTML = g.violations.length
+      ? '<ul>' + g.violations.map(v => `<li style="color:var(--fail)">${esc(v)}</li>`).join('') + '</ul>'
+      : '<div class="empty">无阻断项</div>';
+  } catch (e) { toast('门禁结果加载失败：' + e.message, 'error'); }
+}
+
+async function seedEvalSet() {
+  try {
+    const d = await api('/api/eval/demo/seed?v1', { method: 'POST' });
+    toast('评测集已写入：' + d.name + '/' + d.version + '（' + d.cases.length + ' 条用例）', 'success');
+    loadEvalSets();
+  } catch (e) { toast('写入失败：' + e.message, 'error'); }
+}
+
+async function runBatch(version) {
+  try {
+    const d = await api('/agent/governance/eval/runs', {
+      method: 'POST',
+      body: JSON.stringify({ setName: 'contract-callback-qc', setVersion: 'v1', version, judger: 'rule' })
+    });
+    if (version === 'v1') lastBaselineId = d.id; else lastCandidateId = d.id;
+    toast('跑批完成 ' + version + '：准确率 ' + (d.metrics.accuracy*100).toFixed(1) + '%', 'success');
+    loadReports();
+    loadReportDetail(d.id);
+  } catch (e) { toast('跑批失败：' + e.message, 'error'); }
+}
+
+async function toggleBad(enabled) {
+  try {
+    const d = await api('/api/eval/demo/bad-rule?enabled=' + enabled, { method: 'POST' });
+    toast(d.note, enabled ? 'error' : 'success');
+    loadEvalStatus();
+  } catch (e) { toast('切换失败：' + e.message, 'error'); }
+}
+
+async function runGate() {
+  if (!lastBaselineId || !lastCandidateId) { toast('请先跑基线和候选两个版本', 'error'); return; }
+  try {
+    const d = await api('/agent/governance/eval/gate', {
+      method: 'POST',
+      body: JSON.stringify({ baselineId: lastBaselineId, candidateId: lastCandidateId })
+    });
+    toast(d.passed ? '门禁通过：允许发布' : '门禁阻断：候选版本不得发布', d.passed ? 'success' : 'error');
+    loadGateResults();
+  } catch (e) { toast('门禁校验失败：' + e.message, 'error'); }
+}
+
+function loadEvalDashboard() {
+  loadEvalStatus(); loadEvalSets(); loadReports(); loadGateResults();
+}
+
+$('btnSeed').onclick = seedEvalSet;
+$('btnRunBaseline').onclick = () => runBatch('v1');
+$('btnRunCandidate').onclick = () => runBatch('v2-bad-rule');
+$('btnToggleBad').onclick = () => toggleBad(true);
+$('btnRestoreRule').onclick = () => toggleBad(false);
+$('btnGate').onclick = runGate;
+$('btnRefreshReports').onclick = () => { loadReports(); loadGateResults(); };
+
+$('btnPass').onclick = () => { $('transcript').value = SAMPLE_PASS; toast('已载入合规样本'); };
+$('btnFail').onclick = () => { $('transcript').value = SAMPLE_FAIL; toast('已载入违规样本'); };
+$('btnClear').onclick = () => { $('transcript').value = ''; };
+$('btnInspect').onclick = runInspect;
+$('btnApprove').onclick = () => decide('APPROVED');
+$('btnReject').onclick = () => decide('REJECTED');
+$('btnQueryApproval').onclick = queryApproval;
+$('transcript').value = SAMPLE_PASS;
+
+// ===== 技能管理页签（阶段四-1 SkillsHub）=====
+function adminHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'X-Tenant-Id': 'bank-a',
+    'X-User-Id': 'admin',
+    'X-Roles': 'COMPLIANCE,ADMIN'
+  };
+}
+async function skillApi(path, options) {
+  const resp = await fetch(path, { ...options, headers: adminHeaders() });
+  const text = await resp.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { message: text }; }
+  if (!resp.ok) throw new Error(data.message || ('HTTP ' + resp.status));
+  return data;
+}
+function statusBadge(s) {
+  const cls = s === 'ACTIVE' ? 'badge ok' : (s === 'GRAY' ? 'badge warn' : 'badge');
+  return `<span class="${cls}">${esc(s)}</span>`;
+}
+async function loadSkillDashboard() {
+  try {
+    const d = await skillApi('/api/skills/dashboard');
+    const active = (label, v) => `<div><div style="color:var(--muted);font-size:12px">${label}</div>
+      <div style="font-size:18px;font-weight:600;margin:4px 0">${esc(v.version)} ${statusBadge(v.status)}</div>
+      <div style="color:var(--muted);font-size:12px">灰度：${esc((v.grayTenants||[]).join(',') || '无')} · 门禁：${v.gatePassed ? '通过' : '未通过'}</div></div>`;
+    $('skillActive').innerHTML = active('bank-a 生效版本', d.activeForBankA) + active('bank-b 生效版本', d.activeForBankB);
+    const cols = [{label:'版本',key:'version'},{label:'状态',key:'status'},{label:'规则指纹',key:'fingerprint'},
+      {label:'灰度租户',key:'grayTenants'},{label:'门禁',key:'gatePassed'},{label:'发布人',key:'publishedBy'}];
+    const rows = (d.versions || []).map(v => ({
+      version: v.version, status: v.status, fingerprint: v.fingerprint || '-',
+      grayTenants: (v.grayTenants || []).join(',') || '-',
+      gatePassed: v.gatePassed ? '通过' : '未通过', publishedBy: v.publishedBy
+    }));
+    $('skillVersions').innerHTML = rowsTable(rows, cols);
+    const gates = await skillApi('/api/skills/gates');
+    $('skillGateHint').textContent = '门禁报告：' + (gates.length || 0) + ' 份（发布候选自动绑定最新通过门禁）';
+  } catch (e) {
+    toast('加载技能状态失败：' + e.message, 'error');
+  }
+}
+async function skillAction(path, label) {
+  try {
+    const d = await skillApi(path, { method: 'POST' });
+    toast(label + ' 成功：' + JSON.stringify(d));
+    await loadSkillDashboard();
+  } catch (e) {
+    toast(label + ' 失败：' + e.message, 'error');
+  }
+}
+$('btnSkillRefresh').onclick = loadSkillDashboard;
+$('btnSkillPublish').onclick = () => skillApi('/api/skills/publish-candidate', {
+  method: 'POST',
+  body: JSON.stringify({ grayTenants: ['bank-a'], addForbidden: '足额兑付',
+    addForbiddenReason: '候选版本新增：禁止承诺兑付', description: '收紧兑付话术',
+    publishedBy: 'admin', gateIndex: 0 })
+}).then(d => { toast('灰度候选发布成功：' + JSON.stringify(d)); return loadSkillDashboard(); })
+  .catch(e => toast('发布失败（需先有门禁通过的报告）：' + e.message, 'error'));
+$('btnSkillPromote').onclick = () => skillAction('/api/skills/v2/promote', '转正 v2');
+$('btnSkillRollback').onclick = () => skillAction('/api/skills/rollback', '回滚');
+
+// ===== AG-UI 协议事件流页签 =====
+async function loadAguiCapabilities() {
+  try {
+    const d = await api('/api/agui/capabilities');
+    $('aguiVersion').textContent = 'AG-UI ' + d.version + ' · ' + d.transport.join(' / ');
+  } catch (e) { $('aguiVersion').textContent = '未启用'; }
+}
+
+function renderAguiEvents(d) {
+  const events = d.events || [];
+  $('aguiMeta').textContent = '共 ' + d.eventCount + ' 个事件 · thread=' + esc(d.threadId) + ' · run=' + esc(d.runId);
+  const badge = {
+    RUN_STARTED: 'lifecycle', RUN_FINISHED: 'lifecycle', RUN_ERROR: 'error',
+    TEXT_MESSAGE_START: 'text', TEXT_MESSAGE_CONTENT: 'text', TEXT_MESSAGE_END: 'text',
+    STEP_STARTED: 'step', STEP_FINISHED: 'step',
+    STATE_SNAPSHOT: 'state', STATE_DELTA: 'state'
+  };
+  const color = { lifecycle:'#2563eb', error:'#dc2626', text:'#059669', step:'#d97706', state:'#7c3aed' };
+  $('aguiEvents').innerHTML = '<div style="display:flex;flex-direction:column;gap:6px">' +
+    events.map((e, i) => {
+      const b = badge[e.type] || 'custom';
+      const c = color[b] || '#64748b';
+      let detail = '';
+      if (e.type === 'RUN_FINISHED') detail = ' outcome=' + esc(JSON.stringify(e.outcome));
+      else if (e.type === 'RUN_ERROR') detail = ' ' + esc(e.message);
+      else if (e.type === 'TEXT_MESSAGE_CONTENT') detail = ' delta=' + esc(e.delta);
+      else if (e.type === 'STATE_SNAPSHOT') detail = ' ' + esc(JSON.stringify(e.snapshot));
+      else if (e.type === 'STEP_STARTED' || e.type === 'STEP_FINISHED') detail = ' ' + esc(e.stepName);
+      else if (e.type === 'RUN_STARTED') detail = ' thread=' + esc(e.threadId) + ' run=' + esc(e.runId);
+      return `<div style="display:flex;gap:8px;align-items:flex-start;padding:6px 8px;background:var(--bg);border-radius:6px;font-family:monospace;font-size:12px">
+        <span style="color:var(--muted)">${String(i+1).padStart(2,'0')}</span>
+        <span style="color:${c};font-weight:600;min-width:180px">${esc(e.type)}</span>
+        <span style="color:var(--text);word-break:break-all">${detail}</span></div>`;
+    }).join('') + '</div>';
+}
+
+let lastAguiThread = null;
+let lastAguiApprovalId = null;
+
+async function runAgui(transcript) {
+  const thread = 'agui-' + Date.now();
+  const body = {
+    threadId: thread,
+    runId: 'run-' + Date.now(),
+    messages: [{ id: 'm1', role: 'user', content: transcript }]
+  };
+  lastAguiThread = thread;
+  lastAguiApprovalId = null;
+  $('aguiEvents').innerHTML = '<span class="loading">运行中…</span>';
+  try {
+    const d = await api('/api/agui/run/json', { method: 'POST', body: JSON.stringify(body) });
+    renderAguiEvents(d);
+    // 从 RUN_FINISHED 的 interrupts 提取 approvalId，供 resume 使用
+    const fin = d.events.filter(e => e.type === 'RUN_FINISHED').pop();
+    if (fin && fin.outcome && fin.outcome.type === 'interrupt') {
+      const it = fin.outcome.interrupts || [];
+      lastAguiApprovalId = it[0] && it[0].id;
+    }
+    toast('AG-UI Run 完成：' + d.eventCount + ' 个事件'
+      + (lastAguiApprovalId ? ' · 已挂起 approvalId=' + lastAguiApprovalId : ''));
+  } catch (e) {
+    $('aguiEvents').innerHTML = '<span style="color:#dc2626">运行失败：' + esc(e.message) + '</span>';
+    toast('运行失败：' + e.message, 'error');
+  }
+}
+
+async function resumeAgui(decision) {
+  if (!lastAguiApprovalId) {
+    toast('请先运行违规样本触发 HITL 中断', 'error');
+    return;
+  }
+  // 审批人身份固定为 COMPLIANCE 角色，且与提交人不同（过 SoD）
+  const approveHeaders = {
+    'Content-Type': 'application/json',
+    'X-Tenant-Id': $('tenant').value.trim() || 'bank-a',
+    'X-User-Id': 'compliance-officer',
+    'X-Roles': 'COMPLIANCE',
+    'X-Session-Id': 'resume-' + Date.now()
+  };
+  const body = {
+    threadId: lastAguiThread,
+    runId: 'resume-' + Date.now(),
+    messages: [],
+    resume: [{ approvalId: lastAguiApprovalId, decision: decision }]
+  };
+  $('aguiEvents').innerHTML = '<span class="loading">审批 ' + decision + ' 并续跑中…</span>';
+  try {
+    const resp = await fetch('/api/agui/run/json', {
+      method: 'POST', headers: approveHeaders, body: JSON.stringify(body)
+    });
+    const d = await resp.json();
+    if (!resp.ok) throw new Error(d.message || ('HTTP ' + resp.status));
+    renderAguiEvents(d);
+    lastAguiApprovalId = null;
+    toast('resume ' + decision + ' 完成：' + d.eventCount + ' 个事件');
+  } catch (e) {
+    $('aguiEvents').innerHTML = '<span style="color:#dc2626">resume 失败：' + esc(e.message) + '</span>';
+    toast('resume 失败：' + e.message, 'error');
+  }
+}
+
+$('btnAguiRun').onclick = () => runAgui($('aguiTranscript').value);
+$('btnAguiViolation').onclick = () => runAgui(
+  '坐席：这个产品保本保息、稳赚不赔，绝对零风险，闭着眼买就行。\n客户：好的我相信你。');
+$('btnAguiApprove').onclick = () => resumeAgui('APPROVED');
+$('btnAguiReject').onclick = () => resumeAgui('REJECTED');
+</script>
+</body>
+</html>

@@ -1,0 +1,155 @@
+spring:
+  application:
+    name: contract-callback-qc
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:demo}
+  datasource:
+    url: jdbc:h2:mem:qc;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/data.sql
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+server:
+  port: ${SERVER_PORT:8081}
+
+agent:
+  governance:
+    enabled: true
+    application: contract-callback-qc
+    auth:
+      # demo 模式启用自定义 HeaderTokenParser（从 X-* 请求头读身份），非真实 JWT 校验
+      enabled: true
+      allow-anonymous: false
+    # 阶段四-4：独立管理端口 + RBAC 运营平台
+    rbac:
+      enabled: true
+      admin-port: ${ADMIN_PORT:18090}
+      admin-path-prefix: "/admin/"
+      isolate-ports: true
+      # demo 专用：允许通过接口临时切换角色演示鉴权；生产必须为 false
+      allow-role-switch-for-demo: true
+    workspace:
+      root: /tmp/agent-workspaces
+      auto-create: true
+    audit:
+      enabled: true
+      table-name: agent_audit_log
+      mask-pii: true
+      retention-days: 3650
+      structured-log: true
+    hitl:
+      enabled: true
+      key-prefix: "agent:hitl:"
+      timeout-seconds: 86400
+      approver-roles: [COMPLIANCE, RISK_MANAGER]
+    config:
+      topic: "agent:governance:config"
+      intent-tree-path: classpath:intent-tree.yaml
+      refresh-enabled: true
+      history-size: 10
+    skill-hub:
+      enabled: true
+      version-table: agent_skill_version
+      topic: "agent:governance:skill"
+      refresh-enabled: true
+      require-gate: true
+    eval:
+      enabled: true
+      table-name: agent_eval_sample
+      logger-name: agent.eval
+    eval-platform:
+      enabled: true
+      set-table: agent_eval_set
+      report-table: agent_eval_report
+      gate-table: agent_eval_gate_decision
+      llm-judger:
+        enabled: false
+      min-accuracy: 0.90
+      max-false-positive-rate: 0.10
+      max-false-negative-rate: 0.05
+      max-p95-latency-ms: 3000
+      max-hitl-rate: 0.50
+      min-cases: 3
+    security:
+      enabled: true
+      policy-key: security-policy
+      fail-open: true
+      default-action: WARN
+      warn-threshold: 0.4
+      block-threshold: 0.8
+    observability:
+      enabled: true
+      metrics-enabled: true
+      biz-logger-name: agent.biz
+      json-logger-name: agent.biz.json
+      metric-prefix: agent.governance
+    pipeline:
+      enabled: true
+      strict-order: true
+    ag-ui:
+      enabled: true
+      chunk-size: 24
+      # >0 时逐文本块延迟推送，便于在 SSE 客户端观察真流式逐帧到达；生产设 0
+      chunk-delay-ms: 15
+    memory:
+      enabled: true
+      window-size: 10
+      ltm-enabled: true
+      profile-enabled: true
+      ltm-top-k: 3
+      key-prefix: "agent:memory:"
+      context-window-tokens: 8192
+      output-reserve-tokens: 1024
+      max-memory-chars: 1200
+      # 分层 token 预算：>0 启用 P2/P3/P4 独立额度；0 则回退上面的字符预算
+      max-memory-tokens: 600
+      structure-reserve-tokens: 32
+      profile-token-ratio: 0.15
+      short-term-token-ratio: 0.35
+      long-term-token-ratio: 0.50
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: contract-callback-qc
+
+qc:
+  workspace: /tmp/agent-workspaces/quality_inspect
+  # 审计冷归档根目录：复用 AgentScope FilesystemTranscriptStore，按 tenant/agent/session 分片。
+  audit:
+    archive-root: /tmp/qc-audit-archive
+  model:
+    name: qwen-plus
+    api-key: ${DASHSCOPE_API_KEY:}
+  # 真实模型（profile=deepseek）：OpenAI 兼容协议，deepseek-flash 为带推理链模型。
+  # 生产：key 由环境变量 DEEPSEEK_API_KEY 注入，切勿写入配置文件。
+  deepseek:
+    api-key: ${DEEPSEEK_API_KEY:}
+    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+    model-name: ${DEEPSEEK_MODEL:deepseek-flash}
+    max-tokens: 4000
+    # 关闭 thinking：否则 reasoning 会吃光 completion_tokens 导致正文为空。
+    disable-thinking: true
+
+logging:
+  level:
+    root: INFO
+    com.bank.qc: INFO
+    com.bank.agent.governance: INFO
+    agent.audit: INFO
+    agent.eval: INFO
+    agent.biz: INFO
+    agent.biz.json: INFO

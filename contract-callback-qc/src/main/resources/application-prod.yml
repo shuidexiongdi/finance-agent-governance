@@ -1,0 +1,161 @@
+# ============================================================================
+# 阶段三：生产 profile —— 真实 PostgreSQL（schema-per-tenant）+ 真实 Redis
+# 启动：SPRING_PROFILES_ACTIVE=prod PG_URL=jdbc:postgresql://host:5432/db \
+#       PG_USER=xxx PG_PASSWORD=xxx java -jar app.jar
+# ============================================================================
+spring:
+  application:
+    name: contract-callback-qc
+  # 生产不执行 demo 的 H2 schema/data 初始化；表结构由 DBA 用 pg-schema-per-tenant.sql 预建
+  sql:
+    init:
+      mode: never
+  datasource:
+    # 该 URL 仅作占位；实际连接池由 ProdTenantConfig.tenantDataSources 按租户构建
+    url: ${PG_URL:jdbc:postgresql://localhost:5432/contract_qc}
+    driver-class-name: org.postgresql.Driver
+    username: ${PG_USER:qc_app}
+    password: ${PG_PASSWORD:?请设置环境变量 PG_PASSWORD}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3s
+      lettuce:
+        pool:
+          enabled: true
+          max-active: 16
+          max-idle: 8
+
+server:
+  port: ${SERVER_PORT:18082}
+
+agent:
+  governance:
+    enabled: true
+    application: contract-callback-qc
+    auth:
+      # 生产：网关签发 JWT，由 Starter 的 DefaultJwtTokenParser 校验。
+      # 本 demo 为便于双租户验证仍用 Header 解析（ProdTenantConfig），上线前替换为 JWT。
+      enabled: true
+      allow-anonymous: false
+    # 阶段四-4：独立管理端口 + RBAC 运营平台
+    rbac:
+      enabled: true
+      admin-port: ${ADMIN_PORT:18090}
+      admin-path-prefix: "/admin/"
+      isolate-ports: true
+      # 生产严禁角色自切换：角色必须来自网关签发的 JWT
+      allow-role-switch-for-demo: false
+      # 可覆盖内置权限矩阵（如企业自有角色体系）
+      # roles:
+      #   COMPLIANCE: [APPROVAL_DECIDE, AUDIT_READ, EVAL_READ]
+    tenant:
+      enabled: true
+      schema-prefix: "t_"
+      default-schema: "public"
+      redis-key-prefix: "tenant:"
+      fail-closed: true
+      tenants: ${TENANTS:bank-a,bank-b}
+    workspace:
+      root: ${WORKSPACE_ROOT:/tmp/agent-workspaces}
+      auto-create: true
+    audit:
+      enabled: true
+      table-name: agent_audit_log
+      mask-pii: true
+      retention-days: 3650
+      structured-log: true
+    hitl:
+      enabled: true
+      key-prefix: "agent:hitl:"
+      timeout-seconds: 86400
+      approver-roles: [COMPLIANCE, RISK_MANAGER]
+    config:
+      topic: "agent:governance:config"
+      key-prefix: "agent:governance:config:"
+      intent-tree-path: classpath:intent-tree.yaml
+      refresh-enabled: true
+      history-size: 10
+    eval:
+      enabled: true
+      table-name: agent_eval_sample
+      logger-name: agent.eval
+    eval-platform:
+      enabled: true
+      set-table: agent_eval_set
+      report-table: agent_eval_report
+      gate-table: agent_eval_gate_decision
+      llm-judger:
+        enabled: false
+      min-accuracy: 0.90
+      max-false-positive-rate: 0.10
+      max-false-negative-rate: 0.05
+      max-p95-latency-ms: 3000
+      max-hitl-rate: 0.50
+      min-cases: 3
+    security:
+      enabled: true
+      policy-key: security-policy
+      fail-open: false
+      default-action: BLOCK
+      warn-threshold: 0.4
+      block-threshold: 0.8
+    observability:
+      enabled: true
+      metrics-enabled: true
+      biz-logger-name: agent.biz
+      json-logger-name: agent.biz.json
+      metric-prefix: agent.governance
+    pipeline:
+      enabled: true
+      strict-order: true
+    ag-ui:
+      enabled: true
+      chunk-size: 48
+    memory:
+      enabled: true
+      window-size: 10
+      ltm-enabled: true
+      profile-enabled: true
+      ltm-top-k: 3
+      key-prefix: "agent:memory:"
+      context-window-tokens: 8192
+      output-reserve-tokens: 1024
+      max-memory-chars: 1200
+      max-memory-tokens: 600
+      structure-reserve-tokens: 32
+      profile-token-ratio: 0.15
+      short-term-token-ratio: 0.35
+      long-term-token-ratio: 0.50
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: contract-callback-qc
+
+qc:
+  workspace: ${WORKSPACE_ROOT:/tmp/agent-workspaces}/quality_inspect
+  # 生产冷归档根：应挂持久卷或换 ObjectStoreTranscriptStore 接对象存储。
+  audit:
+    archive-root: ${AUDIT_ARCHIVE_ROOT:/var/lib/qc/audit-archive}
+  model:
+    name: qwen-plus
+    api-key: ${DASHSCOPE_API_KEY:}
+  deepseek:
+    api-key: ${DEEPSEEK_API_KEY:}
+    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+    model-name: ${DEEPSEEK_MODEL:deepseek-flash}
+    max-tokens: 4000
+    disable-thinking: true
+
+logging:
+  level:
+    root: INFO
+    com.bank.qc: INFO
+    com.bank.agent.governance: INFO
