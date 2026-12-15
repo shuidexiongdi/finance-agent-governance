@@ -11,8 +11,10 @@ import com.bank.agent.governance.eval.EvalRunRequest;
 import com.bank.agent.governance.eval.EvalRunner;
 import com.bank.agent.governance.hitl.ApprovalService;
 import com.bank.agent.governance.skill.SkillRegistry;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -140,6 +142,29 @@ public class AdminPortalController {
     @RequirePermission(RbacPermission.EVAL_READ)
     public Object evalReports() {
         return evalStore.listReports();
+    }
+
+    /** 报告明细：逐条给出输入转写、期望/实际、违反规则、满足规则与判定理由。 */
+    @GetMapping("/eval/reports/{id}")
+    @RequirePermission(RbacPermission.EVAL_READ)
+    public Object evalReportDetail(@PathVariable String id) {
+        return evalStore.findReport(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "报告不存在"));
+    }
+
+    /** 评测集清单：人工先确认“到底输入了哪些数据”。 */
+    @GetMapping("/eval/sets")
+    @RequirePermission(RbacPermission.EVAL_READ)
+    public Object evalSets() {
+        return evalStore.listSets();
+    }
+
+    /** 评测集明细：每条用例的转写正文、期望结论与治理元数据。 */
+    @GetMapping("/eval/sets/{name}/{version}")
+    @RequirePermission(RbacPermission.EVAL_READ)
+    public Object evalSetDetail(@PathVariable String name, @PathVariable String version) {
+        return evalStore.findSet(name, version)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评测集不存在"));
     }
 
     @GetMapping("/eval/gates")

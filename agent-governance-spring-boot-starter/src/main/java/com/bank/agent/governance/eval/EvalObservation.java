@@ -30,9 +30,11 @@ public record EvalObservation(
         Map<String, Long> stageTimingsMs,
         String reasoning,
         String tenantId,
-        String intentId) {
+        String intentId,
+        /** 逐用例规则证据：违反的规则、满足的规则、证据行与输入转写。 */
+        EvalRuleEvidence ruleEvidence) {
 
-    /** 兼容旧调用：不带执行上下文 tenant/intent。 */
+    /** 兼容旧调用：不带执行上下文 tenant/intent，也不带规则证据。 */
     public EvalObservation(String verdict, String summary, RiskLevel risk, String skill,
                            boolean complianceReject, boolean blocked, String blockReason,
                            boolean approvalRequired, String approvalId, String traceId,
@@ -41,11 +43,24 @@ public record EvalObservation(
                            String reasoning) {
         this(verdict, summary, risk, skill, complianceReject, blocked, blockReason,
                 approvalRequired, approvalId, traceId, latencyMs, cost, decisionPath,
-                toolCalls, stageTimingsMs, reasoning, null, null);
+                toolCalls, stageTimingsMs, reasoning, null, null, null);
+    }
+
+    /** 兼容已有 tenant/intent 调用：不带规则证据。 */
+    public EvalObservation(String verdict, String summary, RiskLevel risk, String skill,
+                           boolean complianceReject, boolean blocked, String blockReason,
+                           boolean approvalRequired, String approvalId, String traceId,
+                           long latencyMs, double cost, String decisionPath,
+                           List<String> toolCalls, Map<String, Long> stageTimingsMs,
+                           String reasoning, String tenantId, String intentId) {
+        this(verdict, summary, risk, skill, complianceReject, blocked, blockReason,
+                approvalRequired, approvalId, traceId, latencyMs, cost, decisionPath,
+                toolCalls, stageTimingsMs, reasoning, tenantId, intentId, null);
     }
 
     public EvalObservation {
         toolCalls = toolCalls == null ? List.of() : List.copyOf(toolCalls);
         stageTimingsMs = stageTimingsMs == null ? Map.of() : Map.copyOf(stageTimingsMs);
+        if (ruleEvidence == null) ruleEvidence = EvalRuleEvidence.empty();
     }
 }

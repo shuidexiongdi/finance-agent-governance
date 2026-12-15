@@ -106,11 +106,17 @@
 
   <div id="evalPanel" class="panel">
     <div class="card">
-      <h2>评测报告与门禁（查看需 EVAL_READ，跑门禁需 EVAL_RUN）</h2>
+      <h2>评测数据集：到底输入了哪些对话（查看需 EVAL_READ）</h2>
       <div class="toolbar" style="margin-top:0">
-        <button class="primary" onclick="loadEval()">刷新报告/门禁</button>
+        <button class="primary" onclick="loadEval()">刷新全部</button>
+        <select id="evalSetSel" onchange="loadEvalSetDetail()" style="max-width:420px"></select>
       </div>
+      <div id="evalSetView"><span class="hint">—</span></div>
+    </div>
+    <div class="card">
+      <h2>报告明细：逐条核对违反规则与证据（点「查看明细」下钻）</h2>
       <div id="evalView"><span class="hint">—</span></div>
+      <div id="evalDetailView"></div>
     </div>
   </div>
 
@@ -217,15 +223,93 @@ async function rollbackConfig(){
   const d=await attempt(()=>api('/admin/api/config/rollback',{method:'POST'}));
   if(d){ toast('配置回滚成功：版本 '+d.version,'success'); loadConfig(); }
 }
+// 与 table() 相同，但允许指定列输出原始 HTML（用于下钻按钮与折叠转写）。
+function tableWith(rows, cols){
+  if(!rows||!rows.length) return '<p class="hint">暂无数据</p>';
+  return '<table><thead><tr>'+cols.map(c=>'<th>'+esc(c.label)+'</th>').join('')+'</tr></thead><tbody>'
+    + rows.map(r=>'<tr>'+cols.map(c=>'<td>'+(c.raw? r[c.key] : esc(r[c.key]==null?'-':r[c.key]))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
 async function loadEval(){
+  await loadEvalSets();
   const reports=await attempt(()=>api('/admin/api/eval/reports'),'evalView'); if(!reports) return;
   const gates=await attempt(()=>api('/admin/api/eval/gates'))||[];
   document.getElementById('evalView').innerHTML='<h3>跑批报告（'+reports.length+'）</h3>'
-    +table(reports.map(r=>({id:r.id,version:r.version,set:r.setName,acc:r.accuracy,ts:r.createdAt})),
-      [{label:'ID',key:'id'},{label:'版本',key:'version'},{label:'评测集',key:'set'},{label:'准确率',key:'acc'},{label:'时间',key:'ts'}])
+    +tableWith(reports.map(r=>({id:r.id,version:r.version,set:r.setName+'/'+r.setVersion,
+      acc:r.metrics?r.metrics.accuracy:'-',cases:r.metrics?r.metrics.total:'-',ts:r.createdAt,
+      detail:'<button onclick="loadEvalReportDetail(\''+esc(r.id)+'\')">查看明细</button>'})),
+      [{label:'报告ID',key:'id'},{label:'版本',key:'version'},{label:'评测集',key:'set'},
+       {label:'准确率',key:'acc'},{label:'用例数',key:'cases'},{label:'时间',key:'ts'},
+       {label:'判定依据',key:'detail',raw:true}])
     +'<h3>门禁结果（'+gates.length+'）</h3>'
     +table(gates.map(g=>({id:g.candidateReportId,passed:g.passed?'yes':'no',violations:(g.violations||[]).length})),
       [{label:'候选报告',key:'id'},{label:'通过',key:'passed'},{label:'阻断项',key:'violations'}]);
+}
+async function loadEvalSets(){
+  const sets=await attempt(()=>api('/admin/api/eval/sets'),'evalSetView'); if(!sets) return;
+  const sel=document.getElementById('evalSetSel');
+  sel.innerHTML=sets.map((s,i)=>'<option value="'+esc(s.name)+'|'+esc(s.version)+'"'+(i===0?' selected':'')+'>'
+    +esc(s.name)+'/'+esc(s.version)+'（'+(s.cases?s.cases.length:0)+' 例）</option>').join('');
+  if(sets.length) await loadEvalSetDetail();
+  else document.getElementById('evalSetView').innerHTML='<p class="hint">暂无评测集，请先写入评测数据</p>';
+}
+async function loadEvalSetDetail(){
+  const v=document.getElementById('evalSetSel').value; if(!v) return;
+  const i=v.indexOf('|'), name=v.slice(0,i), ver=v.slice(i+1);
+  const s=await attempt(()=>api('/admin/api/eval/sets/'+encodeURIComponent(name)+'/'+encodeURIComponent(ver)),'evalSetView');
+  if(!s) return;
+  const cases=s.cases||[];
+  const rows=cases.map(c=>({
+    id:c.id, name:c.name, split:c.split, risk:c.riskLevel,
+    expect:esc(c.expectedVerdict||'-')+'/' + esc(c.expectedRisk||'-'),
+    source:esc(c.source||'-')+'/'+(c.approved?'approved':'draft'),
+    transcript:'<details><summary>展开转写（'+esc(String(c.transcript||c.query||'').length)+' 字）</summary><pre>'
+      +esc(c.transcript||c.query||'')+'</pre></details>'
+  }));
+  document.getElementById('evalSetView').innerHTML=
+    '<p class="hint">评测集 '+esc(s.name)+'/'+esc(s.version)+' · '+cases.length+' 例 · 指纹 '
+    +esc(s.fingerprint||'-')+' · 状态 '+esc(s.status||'-')+'</p>'
+    +tableWith(rows,[{label:'用例ID',key:'id'},{label:'名称',key:'name'},{label:'分层',key:'split'},
+      {label:'风险',key:'risk'},{label:'期望判定',key:'expect',raw:true},
+      {label:'来源/审批',key:'source',raw:true},{label:'输入对话',key:'transcript',raw:true}]);
+}
+async function loadEvalReportDetail(id){
+  const r=await attempt(()=>api('/admin/api/eval/reports/'+encodeURIComponent(id)),'evalDetailView'); if(!r) return;
+  const m=r.metrics||{};
+  let html='<h3>报告 '+esc(r.id)+'（'+esc(r.version)+'）· 准确率 '+esc(m.accuracy)
+    +' · '+esc(m.total)+' 例 · 数据集 '+esc(r.setName)+'/'+esc(r.setVersion)+'</h3>'
+    +'<p class="hint">指纹 '+esc(r.datasetFingerprint||'-')+' · 判定器 '+esc(r.judger||'-')+'</p>';
+  (r.results||[]).forEach(x=>{
+    const c=x.evalCase||{}, o=x.observation||{}, j=x.judgement||{}, ev=o.ruleEvidence||{};
+    const ok=j.outcome==='PASS';
+    html+='<div class="card" style="border-left:4px solid '+(ok?'#2e7d32':'#c62828')+'">'
+      +'<h4>'+esc(c.id)+' '+esc(c.name)+' <span class="badge '+(ok?'yes':'')+'">'+esc(j.outcome||'-')+'</span> '
+      +'<span class="hint">'+esc(c.split||'-')+' / '+esc(c.riskLevel||'-')+' / '+esc(c.category||'-')+'</span></h4>'
+      +'<p>期望判定 <b>'+esc(c.expectedVerdict||'-')+'</b> ／ 实际判定 <b>'+esc(o.verdict||'-')
+      +'</b> ／ 判定得分 '+esc(j.score==null?'-':j.score)+'</p>'
+      +'<p>判定理由：'+esc(j.reason||'-')+'</p>'
+      +'<details open><summary>输入转写（'+esc(String(ev.transcript||c.transcript||c.query||'').length)+' 字）</summary><pre>'
+      +esc(ev.transcript||c.transcript||c.query||'')+'</pre></details>';
+    const hits=ev.hitRules||[];
+    html+='<p><b>违反规则：</b>'+(hits.length?hits.map(h=>'<span class="badge">'+esc(h)+'</span>').join(' '):'<span class="hint">无</span>')
+      +'　<b>应答分类：</b>'+esc((ev.responseCategories||[]).join(',')||'-')
+      +'　<b>扣分：</b>'+esc(ev.deduction||0)+'</p>';
+    if((ev.issues||[]).length){
+      html+='<table><thead><tr><th>规则</th><th>严重度</th><th>行号</th><th>命中原文</th><th>判定详情</th></tr></thead><tbody>'
+        +ev.issues.map(ii=>'<tr><td>'+esc(ii.code)+'</td><td>'+esc(ii.severity)+'</td><td>'+esc(ii.lineNo)
+        +'</td><td>'+esc(ii.quote||'-')+'</td><td>'+esc(ii.detail||'-')+'</td></tr>').join('')+'</tbody></table>';
+    }
+    const passed=ev.passedRules||[];
+    html+='<p><b>满足规则（'+passed.length+'）：</b>'
+      +(passed.length?passed.map(h=>'<span class="badge yes">'+esc(h)+'</span>').join(' '):'<span class="hint">无</span>')+'</p>';
+    if((ev.checkItems||[]).length){
+      html+='<details><summary>展开全部 '+ev.checkItems.length+' 条规则核对</summary><table><thead><tr><th>规则</th><th>检查项</th><th>结果</th><th>证据</th></tr></thead><tbody>'
+        +ev.checkItems.map(ci=>'<tr><td>'+esc(ci.code)+'</td><td>'+esc(ci.label||'-')+'</td><td>'
+        +(ci.passed?'<span class="badge yes">满足</span>':'<span class="badge">未命中</span>')
+        +'</td><td>'+esc(ci.evidence||'-')+'</td></tr>').join('')+'</tbody></table></details>';
+    }
+    html+='<p class="hint">traceId '+esc(o.traceId||'-')+'</p></div>';
+  });
+  document.getElementById('evalDetailView').innerHTML=html;
 }
 async function loadSkill(){
   const d=await attempt(()=>api('/admin/api/skills/qc.contract_review/versions'),'skillView'); if(!d) return;

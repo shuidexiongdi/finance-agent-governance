@@ -17,6 +17,7 @@ import com.bank.agent.governance.context.AgentContextHolder;
 import com.bank.agent.governance.eval.EvalCase;
 import com.bank.agent.governance.eval.EvalCaseExecutor;
 import com.bank.agent.governance.eval.EvalObservation;
+import com.bank.agent.governance.eval.EvalRuleEvidence;
 import com.bank.agent.governance.eval.EvalSample;
 import com.bank.agent.governance.hitl.ApprovalRequiredException;
 import com.bank.agent.governance.runtime.AgentInvocationPipeline;
@@ -174,6 +175,9 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
         String tenantId = ctx == null ? null : ctx.tenantId();
         String intentId = preflight != null && preflight.route().matched()
                 ? preflight.route().intent().getId() : PRIMARY_INTENT;
+        // 规则命中/满足/证据必须随报告落库，否则人工只能看到一个 verdict，
+        // 无法逐条复核“这条对话到底违反了哪条规则、依据在哪一行”。
+        EvalRuleEvidence ruleEvidence = toRuleEvidence(result, transcript);
         return new EvalObservation(
                 result.getVerdict(),
                 result.getSummary(),
@@ -192,7 +196,43 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
                 stages,
                 result.getSummary(),
                 tenantId,
-                intentId);
+                intentId,
+                ruleEvidence);
+    }
+
+    /** 把真实质检结果中的规则证据复制到评测观测值（与具体规则类型解耦）。 */
+    private static EvalRuleEvidence toRuleEvidence(QcResult result, String transcript) {
+        java.util.List<String> hitRules = new java.util.ArrayList<>();
+        java.util.List<java.util.Map<String, Object>> issues = new java.util.ArrayList<>();
+        for (QcResult.Issue issue : result.getIssues()) {
+            String code = issue.getCode() == null ? "" : issue.getCode();
+            // _REVIEW 是“需比对系统数据”的提示，不是确定性违规，不计入命中规则。
+            if (!code.isBlank() && !code.endsWith("_REVIEW") && !hitRules.contains(code)) {
+                hitRules.add(code);
+            }
+            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("code", code);
+            row.put("severity", issue.getSeverity());
+            row.put("lineNo", issue.getLineNo());
+            row.put("quote", issue.getQuote());
+            row.put("detail", issue.getDetail());
+            issues.add(row);
+        }
+        java.util.List<String> passedRules = new java.util.ArrayList<>();
+        java.util.List<java.util.Map<String, Object>> checkItems = new java.util.ArrayList<>();
+        for (QcResult.CheckItem item : result.getMandatoryItems()) {
+            if (item.isPassed() && item.getCode() != null && !passedRules.contains(item.getCode())) {
+                passedRules.add(item.getCode());
+            }
+            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("code", item.getCode());
+            row.put("label", item.getLabel());
+            row.put("passed", item.isPassed());
+            row.put("evidence", item.getEvidence());
+            checkItems.add(row);
+        }
+        return new EvalRuleEvidence(hitRules, passedRules, issues, checkItems,
+                result.getResponseCategories(), result.getDeduction(), transcript);
     }
 
     /** 管线中的实际业务执行器：AgentScope Agent + 规则兜底 + HITL + 评测埋点。 */
