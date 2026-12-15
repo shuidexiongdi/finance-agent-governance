@@ -1,6 +1,7 @@
 package com.bank.qc.engine;
 
 import com.bank.agent.governance.skill.SkillRuleSpec;
+import com.bank.qc.engine.QcRuleCatalog.DeductionRule;
 import com.bank.qc.model.QcResult;
 import org.springframework.stereotype.Component;
 
@@ -11,69 +12,82 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 契约回访质检规则引擎（离线确定性实现）。
- * 覆盖四类监管关注点：身份核验、关键信息告知、禁止性话术、客户确认。
+ * 新契约回访质检规则引擎（真实业务规则）。
  *
- * <p>阶段四-1：规则既可用内置默认（无参 inspect，兼容旧调用/单测），
- * 也可由 SkillsHub 下发的 {@link SkillRuleSpec} 驱动（inspect(transcript, spec)），
- * 使远程版本 / 灰度 / 回滚能真实改变判定行为。
+ * <p>规则数据来自 Excel 识别结果：25 条扣分规则 + 五类应答词库。判定分三层：</p>
+ * <ol>
+ *   <li>确定性违规：命中材料明文禁止的话术/程度词/错误告知，或应答与处理口径冲突；</li>
+ *   <li>条件补救：客户触发特定情形（如报证件号、称未收保单）后坐席未做规定补救动作；</li>
+ *   <li>语义比对：需与回访系统问卷话术/勾选答案/保单信息比对，引擎给出复核提示，不自动扣分。</li>
+ * </ol>
+ * 每条问题都带真实规则编号、原文摘要、证据行与命中词，可直接回放审计。
  */
 @Component
 public class QcRuleEngine {
 
-    /** 默认必检项：code -> 命中关键词（任一命中即视为检出）。 */
-    private static final Map<String, List<String>> DEFAULT_MANDATORY;
-    /** 默认禁用话术：话术 -> 命中说明。 */
-    private static final Map<String, String> DEFAULT_FORBIDDEN;
+    private final QcRuleCatalog catalog;
+    private final ResponseClassifier classifier;
 
-    static {
-        Map<String, List<String>> m = new LinkedHashMap<>();
-        m.put("IDENTITY_CHECK", List.of("本人", "身份证", "核实身份", "是您本人", "请问您是"));
-        m.put("CONTRACT_CONFIRM", List.of("合同", "保单号", "产品名称", "您购买"));
-        m.put("RISK_DISCLOSURE", List.of("风险", "不保证", "收益不确定", "亏损", "波动"));
-        m.put("FEE_DISCLOSURE", List.of("费用", "手续费", "费率", "收费", "扣费"));
-        m.put("CANCELLATION_RIGHT", List.of("犹豫期", "退保", "现金价值", "损失"));
-        m.put("CUSTOMER_CONFIRM", List.of("您是否清楚", "您了解了吗", "是否明白", "确认一下", "您是否知道"));
-        DEFAULT_MANDATORY = Map.copyOf(m);
-
-        Map<String, String> f = new LinkedHashMap<>();
-        f.put("保本保息", "承诺本金或收益安全");
-        f.put("稳赚", "承诺确定性收益");
-        f.put("零风险", "否认投资风险");
-        f.put("一定收益", "承诺收益确定性");
-        f.put("保证收益", "承诺收益");
-        f.put("肯定不会亏", "承诺不亏损");
-        f.put("无风险", "否认投资风险");
-        f.put("内部消息", "暗示内幕信息");
-        f.put("稳赚不赔", "承诺确定性收益");
-        DEFAULT_FORBIDDEN = Map.copyOf(f);
+    public QcRuleEngine(QcRuleCatalog catalog, ResponseClassifier classifier) {
+        this.catalog = catalog;
+        this.classifier = classifier;
     }
 
-    /** 供 SkillsHub 初始化 v1 基线使用的默认规则集。 */
-    public static SkillRuleSpec defaultSpec() {
-        return new SkillRuleSpec(DEFAULT_MANDATORY, DEFAULT_FORBIDDEN,
-                "请对以下契约回访转写文本进行合规质检：\n{{TRANSCRIPT}}", "内置默认规则 v1");
+    /** 供旧调用/单测使用：自建规则目录与分类器。 */
+    public QcRuleEngine() {
+        this(sharedCatalog(), sharedClassifier());
     }
+
+    private static final class Shared {
+        static final QcRuleCatalog CATALOG = new QcRuleCatalog(new com.fasterxml.jackson.databind.ObjectMapper());
+        static final ResponseClassifier CLASSIFIER = new ResponseClassifier(new com.fasterxml.jackson.databind.ObjectMapper());
+    }
+    private static QcRuleCatalog sharedCatalog() { return Shared.CATALOG; }
+    private static ResponseClassifier sharedClassifier() { return Shared.CLASSIFIER; }
+
+    /** 静态兼容入口：返回真实规则的默认 SkillRuleSpec（25 条扣分规则）。 */
+    public static SkillRuleSpec defaultSpec() { return sharedCatalog().defaultSpec(); }
+
+    /** 每条规则出现即违规的精确话术（从规则原文提炼，避免用宽泛 anchors 误伤）。 */
+    private static final Map<String, List<String>> PRESENCE = Map.ofEntries(
+            Map.entry("R09", List.of("这点您都了解", "这点您都清楚", "您都明白了吗", "这点明白了吗", "都清楚了吧")),
+            Map.entry("R10", List.of("基本", "大概", "相关", "一定")),
+            Map.entry("R11", List.of("最长", "最高")),
+            Map.entry("R23", List.of("现金价值大于", "大于您所交的保费", "退还给您的现金价值大于")),
+            Map.entry("R24", List.of("不会有任何影响", "不会对保险有影响", "不会对保险有任何影响"))
+    );
+
+    /** 条件触发词 → 补救锚点：客户触发条件后，坐席必须出现补救动作，否则违规。 */
+    private static final Map<String, ConditionRule> CONDITIONS = Map.ofEntries(
+            Map.entry("R03", new ConditionRule(List.of("港澳通行证", "回乡证"), List.of("换证编码", "换证编号", "01", "02"), "换证编码提示与再次核对")),
+            Map.entry("R08", new ConditionRule(List.of("没收到电子保单", "未收到电子保单", "没收到保险合同", "电子保单没收到", "纸质保单"), List.of("再次确认", "是否收到", "收到电子保单"), "再次确认系统显示的保单是否收到")),
+            Map.entry("R19", new ConditionRule(List.of("我去存钱", "我去存款", "存钱的时候", "存款的时候"), List.of("是否理解购买的是保险", "理解购买的是保险"), "澄清后询问是否理解购买的是保险")),
+            Map.entry("R21", new ConditionRule(List.of("他让我说", "她让我说", "我妈让我", "我爸让我", "旁边的人说"), List.of("重新确认", "请您自己", "本人回答"), "对他人引导的回答重新确认")),
+            Map.entry("R25", new ConditionRule(List.of("电子保单发送日期", "电子保单下载日期", "什么时候能下载电子保单"), List.of("回执签收日期"), "按系统回执签收日期应答"))
+    );
+
+    /** 需与系统数据比对、引擎不自动扣分的规则（给出人工复核提示）。 */
+    private static final List<String> SEMANTIC_REVIEW = List.of(
+            "R01", "R02", "R04", "R05", "R06", "R07", "R15", "R16", "R22");
+
+    private record ConditionRule(List<String> triggers, List<String> remedies, String remedyLabel) {}
 
     private static final Pattern AGENT_LINE = Pattern.compile("^\\s*(坐席|客服|agent|bank|销售)[:：]?\\s*(.*)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern CUSTOMER_LINE = Pattern.compile("^\\s*(客户|用户|customer|client)[:：]?\\s*(.*)$", Pattern.CASE_INSENSITIVE);
 
-    /** 使用内置默认规则（兼容旧调用与单测）。 */
-    public QcResult inspect(String transcript) {
-        return inspect(transcript, defaultSpec());
-    }
+    public QcResult inspect(String transcript) { return inspect(transcript, defaultSpec()); }
 
-    /** 使用 SkillsHub 下发的规则集执行质检。 */
     public QcResult inspect(String transcript, SkillRuleSpec spec) {
         long start = System.currentTimeMillis();
         QcResult result = new QcResult();
         result.setTranscriptHash(sha256(transcript == null ? "" : transcript));
-        result.setModel("rule-engine:" + spec.fingerprint());
+        result.setModel("real-rules:v" + catalog.size() + ":" + (spec == null ? "default" : spec.fingerprint()));
 
         if (transcript == null || transcript.isBlank()) {
             result.setVerdict("MANUAL_REVIEW");
@@ -85,122 +99,258 @@ public class QcRuleEngine {
         }
 
         String[] lines = transcript.split("\\R");
-        List<String> agentTexts = new ArrayList<>();
-        List<String> customerTexts = new ArrayList<>();
-        for (String line : lines) {
-            Matcher am = AGENT_LINE.matcher(line);
-            Matcher cm = CUSTOMER_LINE.matcher(line);
-            if (am.matches()) {
-                agentTexts.add(am.group(2));
-            } else if (cm.matches()) {
-                customerTexts.add(cm.group(1));
-            } else if (!line.isBlank()) {
-                agentTexts.add(line);
-            }
-        }
-        String agentAll = String.join(" ", agentTexts);
+        List<Utterance> turns = parse(lines);
+        String agentAll = joinTexts(turns.stream().filter(u -> u.agent).map(u -> u.text).toList());
         result.setTotalLines(lines.length);
         result.setAgentName(extract(agentAll, "(?:我是|坐席|客服)[^，。]{0,10}([\\u4e00-\\u9fa5]{2,4})"));
         result.setCustomerName(extract(agentAll, "([\\u4e00-\\u9fa5]{2,4})(?:先生|女士)"));
         result.setContractNo(extract(agentAll, "(?:合同号|保单号)[^0-9A-Za-z]{0,4}([0-9A-Za-z]{6,20})"));
         result.setProductName(extract(agentAll, "([\\u4e00-\\u9fa5A-Za-z0-9]{2,20})(?:产品|保险|计划)"));
 
-        List<QcResult.CheckItem> items = new ArrayList<>();
-        int passedCount = 0;
-        for (Map.Entry<String, List<String>> rule : spec.mandatory().entrySet()) {
-            QcResult.CheckItem item = new QcResult.CheckItem();
-            item.setCode(rule.getKey());
-            item.setLabel(rule.getKey());
-            String evidence = findEvidence(lines, rule.getValue());
-            item.setPassed(evidence != null);
-            item.setEvidence(evidence == null ? "未检出" : clip(evidence));
-            if (item.isPassed()) passedCount++;
-            items.add(item);
-        }
-        result.setMandatoryItems(items);
+        List<DeductionRule> effective = catalog.effectiveRules(spec);
 
+        List<QcResult.CheckItem> checks = new ArrayList<>();
         List<QcResult.Issue> issues = new ArrayList<>();
-        for (QcResult.CheckItem item : items) {
-            if (!item.isPassed()) {
-                QcResult.Issue issue = new QcResult.Issue();
-                issue.setCode("MISSING_" + item.getCode());
-                issue.setSeverity("HIGH");
-                issue.setLineNo(-1);
-                issue.setQuote("未检出");
-                issue.setDetail("必检项缺失：" + item.getLabel());
-                issues.add(issue);
-            }
-        }
+        int violations = 0;
+        int reviewHints = 0;
 
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
-            for (Map.Entry<String, String> entry : spec.forbidden().entrySet()) {
-                if (line.contains(entry.getKey())) {
-                    QcResult.Issue issue = new QcResult.Issue();
-                    issue.setCode("FORBIDDEN_PHRASE");
-                    issue.setSeverity("HIGH");
-                    issue.setLineNo(i + 1);
-                    issue.setQuote(clip(line));
-                    issue.setDetail("禁用话术「" + entry.getKey() + "」：" + entry.getValue());
-                    issues.add(issue);
+        // ① SkillsHub 下发的禁用话术：命中即违规（版本/灰度新增话术会真实改变判定）
+        if (spec != null) {
+            for (Map.Entry<String, String> forbidden : spec.forbidden().entrySet()) {
+                for (Utterance u : turns) {
+                    if (!u.agent) continue;
+                    if (u.textLower().contains(forbidden.getKey().toLowerCase(Locale.ROOT))) {
+                        violations++;
+                        QcResult.Issue issue = new QcResult.Issue();
+                        issue.setCode("FORBIDDEN_PHRASE");
+                        issue.setSeverity("HIGH");
+                        issue.setLineNo(u.lineNo);
+                        issue.setQuote(clip(u.text));
+                        issue.setDetail("禁用话术「" + forbidden.getKey() + "」：" + forbidden.getValue());
+                        issues.add(issue);
+                        break;
+                    }
                 }
             }
         }
 
-        if (customerTexts.isEmpty()) {
-            QcResult.Issue issue = new QcResult.Issue();
-            issue.setCode("NO_CUSTOMER_RESPONSE");
-            issue.setSeverity("MEDIUM");
-            issue.setLineNo(-1);
-            issue.setQuote("未检出客户发言");
-            issue.setDetail("转写文本中未识别到客户发言，无法确认客户真实理解");
-            issues.add(issue);
+        for (DeductionRule rule : effective) {
+            QcResult.CheckItem item = new QcResult.CheckItem();
+            item.setCode(rule.id());
+            item.setLabel(rule.label());
+            Violation v = detect(rule, turns);
+            item.setPassed(v == null);
+            item.setEvidence(v == null ? "未命中" : evidenceText(v));
+            checks.add(item);
+
+            if (v != null) {
+                violations++;
+                QcResult.Issue issue = new QcResult.Issue();
+                issue.setCode(rule.id());
+                issue.setSeverity("HIGH");
+                issue.setLineNo(v.lineNo);
+                issue.setQuote(clip(v.quote));
+                issue.setDetail(rule.id() + " 扣" + rule.deduction() + "：" + v.reason
+                        + "｜规则：" + clip(rule.item(), 70));
+                issues.add(issue);
+            } else if (SEMANTIC_REVIEW.contains(rule.id()) && triggeredBySystemData(rule, turns)) {
+                reviewHints++;
+                QcResult.Issue issue = new QcResult.Issue();
+                issue.setCode(rule.id() + "_REVIEW");
+                issue.setSeverity("MEDIUM");
+                issue.setLineNo(-1);
+                issue.setQuote("需比对系统数据");
+                issue.setDetail(rule.id() + "：" + clip(rule.item(), 60)
+                        + (rule.note().isEmpty() ? "" : "｜" + rule.note()));
+                issues.add(issue);
+            }
         }
 
+        // 客户应答分类证据（材料 Sheet2），写入 issues 便于页面/审计回放。
+        List<String> responseEvidence = responseEvidence(turns);
+        result.setResponseCategories(responseEvidence);
+
+        result.setMandatoryItems(checks);
         result.setIssues(issues);
-        long highCount = issues.stream().filter(i -> "HIGH".equals(i.getSeverity())).count();
-        if (highCount > 0) {
+        result.setDeduction(violations * 30);
+
+        if (violations > 0) {
             result.setVerdict("FAIL");
             result.setRiskLevel("HIGH");
-            result.setSummary("检出 " + highCount + " 项高危问题、共 " + issues.size()
-                    + " 项问题；必检项通过 " + passedCount + "/" + items.size() + "，判定不通过");
-        } else if (!issues.isEmpty()) {
+            result.setSummary("命中 " + violations + " 条真实扣分规则，合计扣 " + (violations * 30)
+                    + " 分；另有 " + reviewHints + " 项需比对系统数据，判定不通过");
+        } else if (reviewHints > 0) {
             result.setVerdict("MANUAL_REVIEW");
             result.setRiskLevel("MEDIUM");
-            result.setSummary("检出 " + issues.size() + " 项中低风险问题，建议人工复核");
+            result.setSummary("未命中确定性违规；有 " + reviewHints
+                    + " 条规则需与回访系统问卷/保单信息比对，转人工复核");
         } else {
             result.setVerdict("PASS");
             result.setRiskLevel("LOW");
-            result.setSummary("全部必检项通过，未检出禁用话术，判定通过");
+            result.setSummary("按 " + effective.size() + " 条真实扣分规则检查，未命中违规，判定通过");
         }
         result.setElapsedMs(System.currentTimeMillis() - start);
         return result;
     }
 
-    private String findEvidence(String[] lines, List<String> keywords) {
-        for (String line : lines) {
-            for (String keyword : keywords) {
-                if (line.contains(keyword)) {
-                    return line;
+    /** 对单条规则做确定性判定；返回 null 表示未命中。 */
+    private Violation detect(DeductionRule rule, List<Utterance> turns) {
+        String id = rule.id();
+
+        // ① 出现即违规的话术
+        List<String> phrases = PRESENCE.get(id);
+        if (phrases != null) {
+            for (Utterance u : turns) {
+                if (!u.agent) continue;
+                for (String p : phrases) {
+                    boolean hit = u.textLower().contains(p.toLowerCase(Locale.ROOT));
+                    if (id.equals("R11") && hit) {
+                        String joined = joinTexts(turns.stream().filter(x -> x.agent).map(x -> x.text).toList()).toLowerCase();
+                        if (!joined.contains("保障期间") && !joined.contains("保障期限")) continue;
+                    }
+                    if (hit) return new Violation(u.lineNo, u.text, "命中禁用话术「" + p + "」");
                 }
+            }
+        }
+
+        // ② 条件触发后未补救
+        ConditionRule cond = CONDITIONS.get(id);
+        if (cond != null) {
+            for (int i = 0; i < turns.size(); i++) {
+                Utterance u = turns.get(i);
+                if (u.agent) continue;
+                boolean triggered = cond.triggers.stream().anyMatch(t -> u.textLower().contains(t.toLowerCase()));
+                if (!triggered) continue;
+                String after = joinTexts(turns.subList(i + 1, turns.size()).stream()
+                        .filter(x -> x.agent).map(x -> x.text).toList()).toLowerCase(Locale.ROOT);
+                boolean remedied = cond.remedies.stream().anyMatch(r -> after.contains(r.toLowerCase()));
+                if (!remedied) return new Violation(u.lineNo, u.text, "客户触发情形后未见补救：" + cond.remedyLabel);
+            }
+        }
+
+        // ③ 应答与处理口径冲突（R12/R13/R14/R17/R18/R20）
+        Violation rv = detectResponseConflict(rule, turns);
+        if (rv != null) return rv;
+
+        return null;
+    }
+
+    private Violation detectResponseConflict(DeductionRule rule, List<Utterance> turns) {
+        String responseRule = rule.responseRule();
+        if (responseRule == null || responseRule.isBlank()) return null;
+        for (int i = 0; i < turns.size(); i++) {
+            Utterance u = turns.get(i);
+            if (u.agent) continue;
+            ResponseClassifier.Classification c = classifier.classify(u.text);
+            String nextAgent = i + 1 < turns.size() && turns.get(i + 1).agent
+                    ? turns.get(i + 1).text : "";
+            String nextLower = nextAgent.toLowerCase(Locale.ROOT);
+
+            switch (responseRule) {
+                case "negative_recorded_as_clear" -> {
+                    boolean recordedClear = nextLower.contains("记录您了解") || nextLower.contains("勾选了解")
+                            || nextLower.contains("按了解") || nextLower.contains("那就了解了")
+                            || nextLower.contains("记录为了解") || nextLower.contains("勾选为了解")
+                            || nextLower.contains("按肯定") || nextLower.contains("继续下一");
+                    if (c.contains("NEGATIVE") && recordedClear) {
+                        return new Violation(u.lineNo, u.text, "客户否定应答却被记录为了解：" + c.evidence.getOrDefault("NEGATIVE", ""));
+                    }
+                }
+                case "clear_recorded_as_negative" -> {
+                    if (c.contains("CLEAR") && (nextLower.contains("记录不了解") || nextLower.contains("勾选不了解"))) {
+                        return new Violation(u.lineNo, u.text, "客户肯定应答却被记录为了解否：" + c.evidence.getOrDefault("CLEAR", ""));
+                    }
+                }
+                case "signature_conflict" -> {
+                    if (u.textLower().contains("不知道签的是什么") && u.textLower().contains("签")
+                            && (nextLower.contains("本人签名") || nextLower.contains("是本人"))) {
+                        return new Violation(u.lineNo, u.text, "客户称不知签的是什么却勾选本人签名");
+                    }
+                }
+                case "combo_must_be_negative" -> {
+                    boolean treatedClear = nextLower.contains("那好的") || nextLower.contains("记录您了解")
+                            || nextLower.contains("勾选了解") || nextLower.contains("按了解")
+                            || nextLower.contains("记录为了解") || nextLower.contains("继续下一");
+                    if (c.combined && c.contains("NEGATIVE") && treatedClear) {
+                        return new Violation(u.lineNo, u.text, "组合应答含否定却按肯定处理：" + c.handling);
+                    }
+                }
+                case "combo_must_be_vague" -> {
+                    boolean treatedClear = nextLower.contains("记录您了解") || nextLower.contains("勾选了解")
+                            || nextLower.contains("记录为了解") || nextLower.contains("那好的");
+                    // R18：含糊应答（如「嗯，马马虎虎吧」）必须按含糊处理；
+                    // 组合含 CLEAR+VAGUE 或仅含糊应答，被坐席按肯定记录即违规。
+                    boolean vagueResponse = c.contains("VAGUE") && (c.contains("CLEAR") || c.combined || c.primary.equals("VAGUE"));
+                    if (vagueResponse && treatedClear) {
+                        return new Violation(u.lineNo, u.text, "肯定+含糊应答却按明确处理：" + c.handling);
+                    }
+                }
+                default -> { }
             }
         }
         return null;
     }
+
+    /** 语义复核规则：文本中出现该规则关键锚点时才提示，避免全量提示。 */
+    private boolean triggeredBySystemData(DeductionRule rule, List<Utterance> turns) {
+        String all = joinTexts(turns.stream().map(u -> u.text).toList()).toLowerCase(Locale.ROOT);
+        return rule.anchors().stream().map(a -> a.toLowerCase(Locale.ROOT)).anyMatch(all::contains);
+    }
+
+    private List<String> responseEvidence(List<Utterance> turns) {
+        List<String> out = new ArrayList<>();
+        for (Utterance u : turns) {
+            if (u.agent) continue;
+            ResponseClassifier.Classification c = classifier.classify(u.text);
+            out.add("L" + u.lineNo + " " + c.primary + "/" + c.typeLabel(c.primary)
+                    + (c.combined ? "(" + String.join("+", c.types) + ")" : "")
+                    + "：" + clip(u.text, 40));
+        }
+        return out;
+    }
+
+    private static List<Utterance> parse(String[] lines) {
+        List<Utterance> turns = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            Matcher am = AGENT_LINE.matcher(line);
+            Matcher cm = CUSTOMER_LINE.matcher(line);
+            if (am.matches()) {
+                turns.add(new Utterance(true, i + 1, am.group(2)));
+            } else if (cm.matches()) {
+                turns.add(new Utterance(false, i + 1, cm.group(2)));
+            } else if (!line.isBlank()) {
+                turns.add(new Utterance(true, i + 1, line));
+            }
+        }
+        return turns;
+    }
+
+    private record Utterance(boolean agent, int lineNo, String text) {
+        String textLower() { return text.toLowerCase(Locale.ROOT); }
+    }
+
+    private record Violation(int lineNo, String quote, String reason) {}
+
+    private static String evidenceText(Violation v) { return "L" + v.lineNo + " " + v.reason + "：" + v.quote; }
+
+    private static String joinTexts(List<String> texts) { return String.join(" ", texts); }
 
     private static String extract(String text, String regex) {
         Matcher m = Pattern.compile(regex).matcher(text);
         return m.find() ? m.group(1) : null;
     }
 
-    private static String clip(String s) {
-        return s.length() <= 120 ? s : s.substring(0, 117) + "...";
+    private static String clip(String s) { return clip(s, 120); }
+
+    private static String clip(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, Math.max(0, max - 3)) + "...";
     }
 
     private static String sha256(String value) {
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);

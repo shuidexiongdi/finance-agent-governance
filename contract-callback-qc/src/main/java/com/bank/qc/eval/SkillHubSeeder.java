@@ -1,6 +1,7 @@
 package com.bank.qc.eval;
 
 import com.bank.agent.governance.skill.SkillRegistry;
+import com.bank.qc.engine.QcRuleCatalog;
 import com.bank.qc.engine.QcRuleEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,14 +22,16 @@ public class SkillHubSeeder implements ApplicationRunner {
     public static final String SKILL_ID = "qc.contract_review";
 
     private final SkillRegistry skillRegistry;
+    private final QcRuleCatalog catalog;
 
-    public SkillHubSeeder(SkillRegistry skillRegistry) {
+    public SkillHubSeeder(SkillRegistry skillRegistry, QcRuleCatalog catalog) {
         this.skillRegistry = skillRegistry;
+        this.catalog = catalog;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        skillRegistry.bootstrap(SKILL_ID, QcRuleEngine.defaultSpec(), "system-seeder");
+        skillRegistry.bootstrap(SKILL_ID, catalog.defaultSpec(), "system-seeder");
         log.info("SkillsHub 技能基线就绪 skill={} active={}", SKILL_ID,
                 skillRegistry.effective(SKILL_ID, null).get("version"));
     }

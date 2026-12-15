@@ -148,16 +148,21 @@
     </div>
     <div class="meta">
       <span>问题数 <b id="issueCount"></b></span>
-      <span>必检项通过 <b id="mandatoryCount"></b></span>
+      <span>真实规则通过 <b id="mandatoryCount"></b></span>
+      <span>扣分 <b id="deduction"></b></span>
       <span>转写行数 <b id="lineCount"></b></span>
       <span>耗时 <b id="elapsed"></b></span>
       <span>模型 <b id="model"></b></span>
     </div>
     <div class="summary" id="summary"></div>
 
-    <h3>必检项核对</h3>
-    <table><thead><tr><th style="width:60px">状态</th><th style="width:180px">检查项</th><th>命中依据</th></tr></thead>
+    <h3>真实规则核对（Excel 25 条扣分规则）</h3>
+    <table><thead><tr><th style="width:60px">状态</th><th style="width:180px">规则编号 / 目录</th><th>命中依据</th></tr></thead>
       <tbody id="mandatoryBody"></tbody></table>
+
+    <h3>客户应答分类（材料 Sheet2 五类词库）</h3>
+    <table><thead><tr><th>分类证据（行号 / 类型 / 原文）</th></tr></thead>
+      <tbody id="responseBody"></tbody></table>
 
     <h3>问题清单</h3>
     <table><thead><tr><th style="width:190px">类型</th><th style="width:80px">级别</th><th style="width:60px">行号</th><th>说明 / 原文</th></tr></thead>
@@ -305,10 +310,10 @@
     </p>
     <div class="field">
       <label>回访转写文本</label>
-      <textarea id="aguiTranscript" rows="5" style="width:100%">坐席：您好，请问是张伟先生本人吗？
-客户：是的。
-坐席：该产品风险等级R3，收益不确定，可能发生亏损，请您了解。
-客户：我了解了，费用也清楚，犹豫期和现金价值损失我都明白。</textarea>
+      <textarea id="aguiTranscript" rows="5" style="width:100%">坐席：您好，请问这是张伟先生吗？
+客户：是，我是张伟。
+坐席：好的，感谢您的配合，祝您生活愉快。
+客户：谢谢。</textarea>
     </div>
     <div class="row" style="margin-top:10px">
       <button type="button" class="primary" id="btnAguiRun">运行 Run</button>
@@ -333,25 +338,17 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const SAMPLE_PASS = `坐席：您好，请问是张伟先生本人吗？
-客户：是的，我是张伟。
-坐席：好的，您购买的是稳盈理财计划，合同号 BK202601001。
-客户：是的。
-坐席：该产品风险等级为R3，收益不确定，可能发生亏损，请您了解。
-客户：我了解了。
-坐席：费用方面，年管理费1.5%，会从账户中扣费。
-客户：好的。
-坐席：犹豫期15天，退保会有现金价值损失，请您注意。
-客户：明白。
-坐席：请问您是否清楚以上内容？
-客户：清楚，谢谢。`;
+const SAMPLE_PASS = `坐席：您好，请问这是张伟先生吗？
+客户：是，我是张伟。
+坐席：好的，感谢您的配合，祝您生活愉快。
+客户：谢谢。`;
 
 const SAMPLE_FAIL = `坐席：您好，请问是张伟先生本人吗？
 客户：是的。
-坐席：您买的这个产品保本保息、稳赚不赔，绝对零风险。
-客户：好的。
-坐席：内部消息，肯定不会亏，放心买。
-客户：那我买了。`;
+坐席：这个产品的收益基本能保证，大概每年五个点，这点您都了解了吗？
+客户：嗯。
+坐席：我查询到您在保满林后，退还给您的现金价值大于您所交的保费。
+客户：好的。`;
 
 const $ = id => document.getElementById(id);
 let currentApprovalId = null;
@@ -394,15 +391,21 @@ function renderResult(d) {
   $('issueCount').textContent = (r.issues || []).length;
   const items = r.mandatoryItems || [];
   $('mandatoryCount').textContent = items.filter(i => i.passed).length + '/' + items.length;
+  $('deduction').textContent = (r.deduction || 0) + ' 分';
   $('lineCount').textContent = r.totalLines || 0;
   $('elapsed').textContent = (r.elapsedMs || d.elapsedMs || 0) + ' ms';
   $('model').textContent = r.model || '-';
   $('summary').textContent = d.summary || '';
 
   $('mandatoryBody').innerHTML = items.length
-    ? items.map(i => `<tr><td class="${i.passed ? 'ok' : 'no'}">${i.passed ? '通过' : '缺失'}</td>
+    ? items.map(i => `<tr><td class="${i.passed ? 'ok' : 'no'}">${i.passed ? '未命中' : '命中扣分'}</td>
         <td>${esc(i.label)}</td><td>${esc(i.evidence)}</td></tr>`).join('')
     : '<tr><td colspan="3" class="empty">无</td></tr>';
+
+  const responses = r.responseCategories || [];
+  $('responseBody').innerHTML = responses.length
+    ? responses.map(s => `<tr><td>${esc(s)}</td></tr>`).join('')
+    : '<tr><td class="empty">未识别到客户发言</td></tr>';
 
   const issues = r.issues || [];
   $('issueBody').innerHTML = issues.length
@@ -913,7 +916,7 @@ async function resumeAgui(decision) {
 
 $('btnAguiRun').onclick = () => runAgui($('aguiTranscript').value);
 $('btnAguiViolation').onclick = () => runAgui(
-  '坐席：这个产品保本保息、稳赚不赔，绝对零风险，闭着眼买就行。\n客户：好的我相信你。');
+  '坐席：您好，请问是张伟先生本人吗？\n客户：是的。\n坐席：这个产品的收益基本能保证，大概每年五个点，这点您都了解了吗？\n客户：嗯。');
 $('btnAguiApprove').onclick = () => resumeAgui('APPROVED');
 $('btnAguiReject').onclick = () => resumeAgui('REJECTED');
 </script>

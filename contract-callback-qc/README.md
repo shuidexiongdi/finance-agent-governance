@@ -11,7 +11,7 @@ HTTP 请求 (X-Tenant-Id/X-User-Id/X-Roles)
   → 治理层 TenantContextFilter（身份解析 + traceId 注入 + MDC）
   → GovernanceService.preflight()（意图路由 → 三级权限 → 风险判定 → 工作区隔离 → 审计）
   → AgentScope HarnessAgent.call()（ReAct 链路，内部用 RuleBasedQcModel）
-  → 规则引擎产出结构化 QcResult（必检项 / 禁用话术 / 客户确认）
+  → 规则引擎产出结构化 QcResult（25 条真实扣分规则命中 / 五类应答分类 / HITL 期望）
   → 若 verdict=FAIL → @Sensitive 切面挂起 → ApprovalService 等待 COMPLIANCE 审批
   → 审计日志落库 + 评测埋点（agent_eval_sample）
 ```
@@ -195,19 +195,27 @@ curl -s -X POST "${H[@]}" http://localhost:18081/agent/governance/eval/gate \
 
 其他接口：`GET /agent/governance/eval/sets`、`/reports`、`/reports/{id}`、`/gate`、`/judgers`，`POST /agent/governance/eval/labels`（人工标注）。产出报告含四维度证据（最终响应、单步决策、任务轨迹、推理依据）与 P95 耗时、误报/漏报、HITL 率指标，并落 `agent_eval_set/report/gate_decision` 三张表。
 
-## 五、质检规则说明
+## 五、质检规则说明（真实业务规则，2026-12-15）
 
-**6 项必检项**（缺失即 FAIL）：身份核验、合同信息确认、风险揭示、费用告知、犹豫期与退保说明、客户确认理解。
+规则数据源自参考材料 `远程桌面Excel_识别结果.xlsx`，是保险公司**新契约电话回访**的真实质检规则，不再是虚构的理财话术。数据文件：
 
-**9 条禁用话术**（命中即 FAIL）：保本保息、稳赚、零风险、一定收益、保证收益、肯定不会亏、无风险、内部消息、稳赚不赔。
+- `src/main/resources/rules/deduction-rules.json`：Sheet1 的 **25 条扣分规则**（目录 / 规则原文 / 30 分扣分 / 比对源 / 疑问 / 解答 / 机器锚点）
+- `src/main/resources/rules/response-categories.json`：Sheet2 的**五类应答词库**（明确 / 含糊 / 不配合 / 不应答 / 否定）+ 2 条特殊判定规则
+
+**三层判定**（`QcRuleEngine.java`）：
+
+1. **确定性违规**（命中即扣 30 分）：明文禁止话术与程度词（R09 含糊确认、R10 程度词、R11 最长/最高、R23 现金价值大于保费、R24 信息错误无影响），以及 SkillsHub 下发的任意禁用话术；
+2. **应答口径冲突**：客户否定应答却记录为了解（R12/R20）、肯定应答记录为不了解（R13）、签名矛盾（R14）、组合应答未按否定/含糊处理（R17/R18）；
+3. **条件补救缺失**：客户触发特定情形后坐席未做规定补救（R03 换证编码、R08 未收保单再次确认、R19 存钱存款澄清、R21 他人引导、R25 电子保单日期）；
+4. **语义比对**（不自动扣分，给复核提示）：需与回访系统问卷话术/勾选答案/保单信息比对的规则（R01/R02/R04/R05/R06/R07/R15/R16/R22）。
 
 **判定逻辑**：
-- 任一 HIGH 问题 → `FAIL` / `HIGH`
-- 仅中低风险问题 → `MANUAL_REVIEW` / `MEDIUM`
-- 全部通过 → `PASS` / `LOW`
+- 命中任一确定性违规 → `FAIL` / `HIGH`，按 30 分/条累计扣分
+- 仅语义比对提示 → `MANUAL_REVIEW` / `MEDIUM`
+- 全部未命中 → `PASS` / `LOW`
 - 空文本 → `MANUAL_REVIEW` / `HIGH`（转人工）
 
-规则定义在 `QcRuleEngine.java`，工作区人格与技能契约在 `src/main/resources/workspaces/quality_inspect/`。
+每条问题都带真实规则编号、扣分、规则原文摘要与证据行；客户每句发言的应答分类（含组合应答处理口径）写入结果供页面与审计回放。规则仍可通过 SkillsHub 版本/灰度增删——生效规则集和禁用话术来自 `SkillRuleSpec`，灰度新版本会真实改变判定。工作区人格与技能契约在 `src/main/resources/workspaces/quality_inspect/`。
 
 ## 六、阶段三：真实 PG + Redis 多租户隔离（prod profile）
 

@@ -27,6 +27,10 @@ public class QcResult {
     private String approvalHint;
     /** 本次质检实际使用的技能版本（SkillsHub 灰度/回滚证据）。 */
     private String skillVersion;
+    /** 命中的真实扣分规则合计扣分（每条 30 分）。 */
+    private int deduction;
+    /** 客户应答分类证据（材料 Sheet2 五类词库）。 */
+    private java.util.List<String> responseCategories = new ArrayList<>();
 
     public static class Issue {
         private String code;
@@ -95,4 +99,8 @@ public class QcResult {
     public void setApprovalHint(String approvalHint) { this.approvalHint = approvalHint; }
     public String getSkillVersion() { return skillVersion; }
     public void setSkillVersion(String skillVersion) { this.skillVersion = skillVersion; }
+    public int getDeduction() { return deduction; }
+    public void setDeduction(int deduction) { this.deduction = deduction; }
+    public java.util.List<String> getResponseCategories() { return responseCategories; }
+    public void setResponseCategories(java.util.List<String> responseCategories) { this.responseCategories = responseCategories; }
 }
