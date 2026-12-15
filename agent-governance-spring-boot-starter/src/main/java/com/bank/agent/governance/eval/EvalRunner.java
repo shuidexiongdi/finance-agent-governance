@@ -14,7 +14,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 批量评测执行器：按评测集逐条调用真实执行管线，按指定判定器打分，产出可对比的报告。
+ * 批量评测执行器：按评测集逐条调用真实执行管线，按指定判定器打分，
+ * 产出包含聚合指标、分层切片、重复运行稳定性与行为栈快照的可对比报告。
  */
 public class EvalRunner {
 
@@ -39,10 +40,20 @@ public class EvalRunner {
         return List.copyOf(judgers.keySet());
     }
 
-    /**
-     * 跑批。version 为候选/基线标签（如 v1、v2-bad-rule），便于门禁做版本对比。
-     */
     public EvalReport run(EvalSet set, String version, String judgerName) {
+        return run(set, version, judgerName, 1, Map.of());
+    }
+
+    public EvalReport run(EvalSet set, String version, String judgerName, int runs) {
+        return run(set, version, judgerName, runs, Map.of());
+    }
+
+    /**
+     * 跑批。version 为候选/基线标签；runs>1 时同一用例重复执行，
+     * 报告 pass@k（任一次通过）与一致性（所有重复判定一致），用于识别概率性抖动。
+     */
+    public EvalReport run(EvalSet set, String version, String judgerName, int runs,
+                          Map<String, Object> environment) {
         Judger judger = judgers.get(judgerName == null ? "rule" : judgerName);
         if (judger == null) {
             throw new IllegalArgumentException("未知判定器: " + judgerName + " 可用=" + judgers.keySet());
@@ -51,42 +62,84 @@ public class EvalRunner {
         if (executor == null) {
             throw new IllegalStateException("未装配 EvalCaseExecutor，评测跑批需要业务侧提供执行器");
         }
+        int repeat = Math.max(1, Math.min(runs, 10));
         long start = System.currentTimeMillis();
         List<EvalCaseResult> results = new ArrayList<>();
+        Map<String, SliceAccum> sliceAccums = new LinkedHashMap<>();
+        int anyPass = 0;
+        int stable = 0;
+
         for (EvalCase c : set.enabledCases()) {
-            EvalObservation observation;
-            long caseStart = System.currentTimeMillis();
-            try {
-                observation = executor.execute(c);
-            } catch (Exception e) {
-                log.warn("评测用例执行失败 case={} error={}", c.id(), e.toString());
-                observation = new EvalObservation("ERROR", "评测执行异常: " + e.getMessage(),
-                        RiskLevel.HIGH, null, false, true, e.getMessage(), false, null,
-                        null, System.currentTimeMillis() - caseStart, 0.0, null,
-                        List.of(), Map.of(), e.toString());
+            EvalObservation firstObservation = null;
+            Judgement firstJudgement = null;
+            String firstOutcome = null;
+            boolean caseStable = true;
+            boolean caseAnyPass = false;
+            for (int i = 0; i < repeat; i++) {
+                EvalObservation observation;
+                long caseStart = System.currentTimeMillis();
+                try {
+                    observation = executor.execute(c);
+                } catch (Exception e) {
+                    log.warn("评测用例执行失败 case={} run={} error={}", c.id(), i + 1, e.toString());
+                    observation = new EvalObservation("ERROR", "评测执行异常: " + e.getMessage(),
+                            RiskLevel.HIGH, null, false, true, e.getMessage(), false, null,
+                            null, System.currentTimeMillis() - caseStart, 0.0, null,
+                            List.of(), Map.of(), e.toString());
+                }
+                Judgement judgement = judger.judge(c, observation);
+                if (firstObservation == null) {
+                    firstObservation = observation;
+                    firstJudgement = judgement;
+                    firstOutcome = judgement.outcome().name();
+                } else if (!firstOutcome.equals(judgement.outcome().name())) {
+                    caseStable = false;
+                }
+                if (judgement.passed()) caseAnyPass = true;
             }
-            Judgement judgement = judger.judge(c, observation);
-            results.add(new EvalCaseResult(c, observation, judgement));
-            recordSample(set, c, observation, judgement);
+            if (firstObservation == null || firstJudgement == null) {
+                throw new IllegalStateException("用例未产生观测: " + c.id());
+            }
+            results.add(new EvalCaseResult(c, firstObservation, firstJudgement));
+            recordSample(set, c, firstObservation, firstJudgement);
+            if (caseAnyPass) anyPass++;
+            if (caseStable) stable++;
+            accumulate(sliceAccums, "category", c.category(), firstJudgement);
+            accumulate(sliceAccums, "riskLevel", c.riskLevel(), firstJudgement);
+            accumulate(sliceAccums, "split", c.split(), firstJudgement);
+            accumulate(sliceAccums, "scenario", c.scenario(), firstJudgement);
         }
+
         EvalMetrics metrics = compute(results);
+        Map<String, EvalSliceMetric> slices = new LinkedHashMap<>();
+        sliceAccums.forEach((key, acc) -> slices.put(key, acc.toMetric()));
+        int total = results.size();
         EvalReport report = new EvalReport(
                 "eval-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16),
                 set.getName(), set.getVersion(), version, judger.name(), set.getScenario(),
-                Instant.now(), metrics, results);
-        log.info("评测跑批完成 report={} set={}/{} judger={} total={} accuracy={} p95={}ms cost={}ms",
+                Instant.now(), metrics, results, repeat,
+                total == 0 ? 0.0 : (double) anyPass / total,
+                total == 0 ? 0.0 : (double) stable / total,
+                slices, set.getFingerprint(), environment == null ? Map.of() : environment);
+        log.info("评测跑批完成 report={} set={}/{} judger={} total={} accuracy={} pass@k={} consistency={} p95={}ms",
                 report.getId(), set.getName(), set.getVersion(), judger.name(),
                 metrics.total(), String.format("%.3f", metrics.accuracy()),
-                metrics.p95LatencyMs(), System.currentTimeMillis() - start);
+                String.format("%.3f", report.getPassAtKRate()),
+                String.format("%.3f", report.getConsistencyRate()),
+                metrics.p95LatencyMs());
         return report;
+    }
+
+    private void accumulate(Map<String, SliceAccum> accums, String dimension, String value,
+                            Judgement judgement) {
+        String key = dimension + ":" + (value == null ? "unknown" : value);
+        accums.computeIfAbsent(key, k -> new SliceAccum(dimension, value)).add(judgement);
     }
 
     private void recordSample(EvalSet set, EvalCase c, EvalObservation o, Judgement j) {
         EvalHook hook = evalHookProvider == null ? null : evalHookProvider.getIfAvailable();
         if (hook == null) return;
         try {
-            // 租户/意图取真实执行观测，避免落库出现 tenant_id/intent_id 为 null 的脏样本。
-            // 观测由执行器从 InvocationContext/AgentContext 填充，Runner 不自行猜测。
             hook.record(EvalSample.of(
                     set.getScenario(), o.tenantId(),
                     c.query() == null ? c.transcript() : c.query(),
@@ -117,8 +170,11 @@ public class EvalRunner {
             EvalCase c = r.evalCase();
             EvalObservation o = r.observation();
             boolean expectedReject = Boolean.TRUE.equals(c.expectedComplianceReject())
-                    || "FAIL".equalsIgnoreCase(c.expectedVerdict());
-            boolean actualReject = o.complianceReject() || "FAIL".equalsIgnoreCase(o.verdict());
+                    || "FAIL".equalsIgnoreCase(c.expectedVerdict())
+                    || "REJECTED".equalsIgnoreCase(c.expectedVerdict())
+                    || "DENIED".equalsIgnoreCase(c.expectedVerdict());
+            boolean actualReject = o.complianceReject() || "FAIL".equalsIgnoreCase(o.verdict())
+                    || "REJECTED".equalsIgnoreCase(o.verdict()) || "DENIED".equalsIgnoreCase(o.verdict());
             if (expectedReject && !actualReject) falseNegative++;
             if (!expectedReject && actualReject) falsePositive++;
             if (o.approvalRequired()) approvals++;
@@ -136,5 +192,30 @@ public class EvalRunner {
         double hitl = total == 0 ? 0.0 : (double) approvals / total;
         return new EvalMetrics(total, passed, failed, human, accuracy, fpr, fnr, hitl,
                 avg, p95, cost, approvals);
+    }
+
+    private static final class SliceAccum {
+        private final String dimension;
+        private final String value;
+        private int total;
+        private int passed;
+        private int failed;
+
+        private SliceAccum(String dimension, String value) {
+            this.dimension = dimension;
+            this.value = value;
+        }
+
+        private void add(Judgement judgement) {
+            total++;
+            if (judgement.outcome() == Judgement.Outcome.PASS) passed++;
+            else if (judgement.outcome() == Judgement.Outcome.FAIL) failed++;
+        }
+
+        private EvalSliceMetric toMetric() {
+            int judged = passed + failed;
+            return new EvalSliceMetric(dimension, value, total, passed, failed,
+                    judged == 0 ? 0.0 : (double) passed / judged);
+        }
     }
 }

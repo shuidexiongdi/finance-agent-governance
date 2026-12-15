@@ -318,3 +318,53 @@ curl -H 'X-Tenant-Id: bank-b' -H 'X-Roles: QC' -H 'Content-Type: application/jso
 - `mvn package`：构建成功
 - 端到端：PASS 案例、FAIL+HITL 案例、审批查询、审批批准均实测通过
 - 审计链：`agent_preflight → tool_call → approval_requested → qc_completed`，共享同一 traceId
+
+## 十一、投产级评测体系（2026-12-15）
+
+### 11.1 评测对象与风险维度
+
+对标银行智能体评测口径，评测不只看最终答案，而覆盖四层对象：
+
+1. **最终响应**：verdict / risk / summary 是否正确。
+2. **单步决策**：是否触发 HITL、是否越权、是否按预期阻断。
+3. **任务轨迹**：技能/工具调用、决策路径、阶段耗时。
+4. **推理依据**：summary、decisionPath、traceId 可回放审计链。
+
+风险维度按 **效能、公平、安全、合规** 分片；高风险切片使用硬门槛，不允许被平均分补偿。
+
+### 11.2 评测数据集定义
+
+`EvalCase` 在原有 expected* 之外新增：
+
+- `category` / `riskLevel` / `split`：分类、风险等级、`SMOKE|REGRESSION|CHALLENGE|HOLDOUT`。
+- `source` / `labeledBy` / `reviewedBy` / `approved`：来源、标注人、复核人、审批状态。
+- `expectedTools` / `requiredEvidence` / `expectedApprovalRequired`：轨迹、证据与治理期望。
+- `metadata`：扩展属性。
+
+`EvalSet` 增加 `tenantId`、`status`、`approvedBy/At`、`changelog` 和内容指纹 `fingerprint`。
+数据集按 `DRAFT → APPROVED/PUBLISHED` 管理；审批后不可静默覆盖，内容变化必须升级版本。
+`EvalRunner` 支持 `runs>1`，输出 pass@k、重复运行一致性和分层指标；报告保留模型/prompt/技能/裁判/运行时环境快照。
+
+### 11.3 发布门禁
+
+`EvalGate` 现在包含五类规则：
+
+- 绝对阈值：准确率、误报/漏报、P95、HITL 率、样本量。
+- 相对基线：准确率不得下降。
+- 关键样本不变量：security/privacy/policy_version 或 risk=CRITICAL/HIGH 的用例失败即阻断。
+- 关键切片硬门槛：HIGH/CRITICAL/security 等切片准确率不得低于 0.80。
+- 证据检查：指纹不一致、重复运行不稳定、人工复核占比过高、逐例 PASS→FAIL 回归均阻断。
+
+### 11.4 端到端实测（demo 规则引擎）
+
+- 评测集：`contract-callback-qc/v4-prod`，16 例全部审批，指纹 `f1cb49c5c12e61a09c0c36bb8cca49c3705082798b0e268fd3c2dce794dfe371`。
+- 基线 `eval-7048c8560c7946fb`：accuracy=1.000，pass@3=1.000，consistency=1.000。
+- 坏规则候选 `eval-701575afbc5b4f58`：accuracy=0.5625，7 例失败。
+- 门禁：阻断，20 条违规，含关键样本失败、`riskLevel:HIGH` 切片 0.167、逐例回归。
+- 等价候选 `eval-28fa0f62a5ec42c2`：门禁通过，0 违规。
+- 覆盖保护：尝试覆盖已审批评测集返回 HTTP 400 + 指纹差异提示。
+
+### 11.5 与投产目标仍有距离
+
+已补齐：数据集元数据/不可变性、四层观测、分层门禁、逐例回归、重复运行稳定性、环境快照。
+仍需：经过人工校准的 LLM judge、标注持久化与一致性系数、线上 trace 采样回流、评测产物多租户隔离与 RLS、统计置信区间、独立验证审批工作流、高风险变更的委员会签核。

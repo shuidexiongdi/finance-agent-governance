@@ -73,6 +73,17 @@ public class JdbcEvalArtifactStore implements EvalArtifactStore {
 
     @Override
     public void saveSet(EvalSet set) {
+        // 指纹必须由当前用例内容重算，不能信任反序列化带入的旧值，否则覆盖检测会被绕过。
+        set.setFingerprint(set.computeFingerprint());
+        // 已审批/发布的评测集不可静默覆盖；内容变化必须生成新版本。
+        findSet(set.getName(), set.getVersion()).ifPresent(existing -> {
+            if (existing.isImmutable() && !existing.getFingerprint().equals(set.getFingerprint())) {
+                throw new IllegalArgumentException("评测集已审批，禁止覆盖内容: "
+                        + set.getName() + "/" + set.getVersion()
+                        + " 请新建版本。旧指纹=" + existing.getFingerprint()
+                        + " 新指纹=" + set.getFingerprint());
+            }
+        });
         Object[] args = {
                 set.getName(), set.getVersion(), set.getScenario(), set.getDescription(),
                 json(set), Timestamp.from(set.getCreatedAt())

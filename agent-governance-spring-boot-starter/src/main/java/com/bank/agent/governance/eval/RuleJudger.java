@@ -5,7 +5,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 规则判定器：逐维度比对 verdict/risk/skill/complianceReject/blocked，命中差异即 FAIL。 */
+/**
+ * 确定性判定器：比对最终结论、风险、技能、合规拒绝、阻断、审批、工具轨迹与证据。
+ * 任一显式期望维度不匹配即 FAIL；未设置的期望不计入失败，保证向后兼容。
+ */
 public class RuleJudger implements Judger {
 
     @Override
@@ -58,7 +61,39 @@ public class RuleJudger implements Judger {
         if (!blockOk) failures.add("blocked: 期望=" + c.expectedBlocked() + " 实际=" + o.blocked());
         else matched++;
 
+        checked++;
+        boolean approvalOk = c.expectedApprovalRequired() == null
+                || c.expectedApprovalRequired() == o.approvalRequired();
+        details.put("expected.approvalRequired", c.expectedApprovalRequired());
+        details.put("actual.approvalRequired", o.approvalRequired());
+        if (!approvalOk) failures.add("approvalRequired: 期望=" + c.expectedApprovalRequired()
+                + " 实际=" + o.approvalRequired());
+        else matched++;
+
+        checked++;
+        List<String> expectedTools = c.expectedTools();
+        boolean toolsOk = expectedTools.isEmpty() || o.toolCalls().containsAll(expectedTools);
+        details.put("expected.tools", expectedTools);
+        details.put("actual.tools", o.toolCalls());
+        if (!toolsOk) failures.add("tools: 期望包含=" + expectedTools + " 实际=" + o.toolCalls());
+        else matched++;
+
+        String evidenceText = String.join(" | ",
+                String.valueOf(o.decisionPath() == null ? "" : o.decisionPath()),
+                String.valueOf(o.reasoning() == null ? "" : o.reasoning()),
+                String.valueOf(o.summary() == null ? "" : o.summary()));
+        for (String evidence : c.requiredEvidence()) {
+            checked++;
+            boolean ok = evidenceText.contains(evidence);
+            details.put("requiredEvidence." + evidence, ok);
+            if (!ok) failures.add("requiredEvidence: 未发现=" + evidence);
+            else matched++;
+        }
+
         details.put("traceId", o.traceId());
+        details.put("category", c.category());
+        details.put("riskLevel", c.riskLevel());
+        details.put("split", c.split());
         details.put("decisionPath", o.decisionPath());
         details.put("toolCalls", o.toolCalls());
         details.put("stageTimingsMs", o.stageTimingsMs());

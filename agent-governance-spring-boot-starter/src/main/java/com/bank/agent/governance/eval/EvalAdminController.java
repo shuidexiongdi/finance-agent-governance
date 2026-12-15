@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,21 @@ public class EvalAdminController {
         return store.listSets();
     }
 
+    /** 审批评测集：审批后内容不可变，变更必须升级版本。 */
+    @PostMapping("/sets/{name}/{version}/approve")
+    public EvalSet approve(@PathVariable String name, @PathVariable String version,
+                           @RequestBody Map<String, Object> req) {
+        EvalSet set = store.findSet(name, version)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评测集不存在"));
+        set.setStatus(EvalSet.STATUS_APPROVED);
+        set.setApprovedBy(String.valueOf(req.getOrDefault("approvedBy", "unknown")));
+        set.setApprovedAt(Instant.now());
+        set.setChangelog(String.valueOf(req.getOrDefault("changelog", "")));
+        set.setFingerprint(set.computeFingerprint());
+        store.saveSet(set);
+        return set;
+    }
+
     @GetMapping("/sets/{name}/{version}")
     public EvalSet getSet(@PathVariable String name, @PathVariable String version) {
         return store.findSet(name, version)
@@ -53,7 +69,9 @@ public class EvalAdminController {
     public EvalReport run(@RequestBody EvalRunRequest req) {
         EvalSet set = store.findSet(req.getSetName(), req.getSetVersion())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评测集不存在"));
-        EvalReport report = runner.run(set, req.getVersion(), req.getJudger());
+        int runs = req.getRuns() <= 0 ? 1 : req.getRuns();
+        EvalReport report = runner.run(set, req.getVersion(), req.getJudger(),
+                runs, req.getEnvironment());
         store.saveReport(report);
         return report;
     }

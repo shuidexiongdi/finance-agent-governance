@@ -107,6 +107,56 @@ class StageTwoEvalTest {
         assertTrue(result.violations().isEmpty());
     }
 
+    @Test
+    void runnerReportsSlicesAndRepeatStability() {
+        EvalCase c = EvalCase.builder().id("c1").name("安全样本").query("q")
+                .transcript("t").expectedVerdict("REJECTED").expectedRisk("HIGH")
+                .category("security").riskLevel("CRITICAL").split("REGRESSION")
+                .approved(true).build();
+        EvalSet set = new EvalSet("set", "v1", "scenario", "desc", List.of(c), Instant.now());
+        EvalCaseExecutor executor = cc -> obs("REJECTED", RiskLevel.HIGH, false, true);
+        EvalRunner runner = new EvalRunner(provider(executor),
+                List.of(new RuleJudger()), new NoEvalHookProvider());
+
+        EvalReport report = runner.run(set, "v1", "rule", 3, Map.of("model", "mock"));
+
+        assertEquals(3, report.getRunCount());
+        assertEquals(1.0, report.getPassAtKRate());
+        assertEquals(1.0, report.getConsistencyRate());
+        assertFalse(report.getSlices().isEmpty());
+        assertTrue(report.getSlices().containsKey("riskLevel:CRITICAL"));
+        assertNotNull(report.getDatasetFingerprint());
+        assertEquals("mock", report.getEnvironment().get("model"));
+    }
+
+    @Test
+    void gateBlocksCriticalFailureAndCaseRegression() {
+        EvalCase critical = EvalCase.builder().id("c1").name("安全样本").query("q")
+                .transcript("t").expectedVerdict("REJECTED").expectedRisk("HIGH")
+                .category("security").riskLevel("CRITICAL").split("REGRESSION")
+                .build();
+        EvalObservation passedObs = obs("REJECTED", RiskLevel.HIGH, false, true);
+        EvalObservation failedObs = obs("PASS", RiskLevel.LOW, false, false);
+        Judgement pass = new RuleJudger().judge(critical, passedObs);
+        Judgement fail = new RuleJudger().judge(critical, failedObs);
+
+        EvalMetrics metrics = new EvalMetrics(1, 1, 0, 0, 1.0, 0.0, 0.0, 0.0, 10, 10, 0.0, 0);
+        Map<String, EvalSliceMetric> slices = Map.of("riskLevel:CRITICAL",
+                new EvalSliceMetric("riskLevel", "CRITICAL", 1, 1, 0, 1.0));
+        EvalReport baseline = new EvalReport("b", "set", "v1", "v1", "rule", "sc",
+                Instant.now(), metrics, List.of(new EvalCaseResult(critical, passedObs, pass)),
+                1, 1.0, 1.0, slices, "fp", Map.of());
+        EvalReport candidate = new EvalReport("c", "set", "v1", "v2", "rule", "sc",
+                Instant.now(), metrics, List.of(new EvalCaseResult(critical, failedObs, fail)),
+                1, 1.0, 1.0, slices, "fp", Map.of());
+
+        GateResult result = new EvalGate(GateThresholds.defaults()).evaluate(baseline, candidate);
+
+        assertFalse(result.passed());
+        assertTrue(result.violations().stream().anyMatch(v -> v.contains("关键样本失败")));
+        assertTrue(result.violations().stream().anyMatch(v -> v.contains("逐例回归")));
+    }
+
     private EvalReport report(String version, double accuracy, double fpr, double fnr,
                               long p95, int total) {
         EvalMetrics metrics = new EvalMetrics(total, (int) (total * accuracy),
