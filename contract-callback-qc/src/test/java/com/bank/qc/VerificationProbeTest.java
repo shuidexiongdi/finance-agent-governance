@@ -75,6 +75,72 @@ class VerificationProbeTest {
     }
 
     @Test
+    void eachStepExposesHowItIdentifiesAndHowCorrectnessIsGuaranteed() {
+        Fixture fx = fixture("ORIGINAL-2026-YINAIHUA");
+        VerificationReport report = probe.verify(fx.transcript(), fx.bundle());
+        List<Map<String, Object>> steps = report.trace().subList(0, 6);
+        for (Map<String, Object> step : steps) {
+            assertFalse(String.valueOf(step.get("how")).isBlank(), "缺少 how：" + step);
+            assertFalse(String.valueOf(step.get("guarantee")).isBlank(), "缺少 guarantee：" + step);
+        }
+        assertTrue(String.valueOf(steps.get(0).get("how")).contains("角色标记"));
+        assertTrue(String.valueOf(steps.get(1).get("guarantee")).contains("独立复算"));
+        assertTrue(String.valueOf(steps.get(2).get("how")).contains("只改一个输入维度"));
+        assertTrue(String.valueOf(steps.get(3).get("guarantee")).contains("TEMPLATE_VERBATIM_MISMATCH"));
+        assertTrue(String.valueOf(steps.get(4).get("guarantee")).contains("不由 LLM 补全"));
+        assertTrue(String.valueOf(steps.get(5).get("guarantee")).contains("fail-closed"));
+        assertTrue(String.valueOf(steps.get(5).get("guarantee")).contains("永不产出 verdict"));
+
+        Map<String, Object> classes = probe.classes();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> catalog = (List<Map<String, Object>>) classes.get("steps");
+        assertEquals(6, catalog.size());
+        assertEquals(DefectDetectionProbe.STEP_SPECS.stream()
+                        .map(DefectDetectionProbe.StepSpec::step).toList(),
+                catalog.stream().map(s -> String.valueOf(s.get("step"))).toList());
+        assertTrue(catalog.stream().allMatch(s -> !String.valueOf(s.get("how")).isBlank()
+                && !String.valueOf(s.get("guarantee")).isBlank()));
+    }
+
+    @Test
+    void recognitionProcessIsExplicitStepByStepAndFalsifiable() {
+        Fixture fx = fixture("ORIGINAL-2026-YINAIHUA");
+        VerificationReport report = probe.verify(fx.transcript(), fx.bundle());
+        probe.applyMutations(report, lab.run(fx.transcript(), fx.bundle()));
+
+        assertTrue(report.recognitionExplicit(), "每步须自证齐全");
+        assertTrue(report.recognitionSteps().size() >= 6);
+        for (RecognitionStep s : report.recognitionSteps()) {
+            assertTrue(s.selfContained(), "步骤要素缺失：" + s.step() + " " + s.name());
+            assertEquals(RecognitionStep.LLM_ROLE_NONE, s.llmRole(),
+                    "识别权威不得交给 LLM 推断：" + s.step());
+            assertFalse(s.question().isBlank(), "必须写明这一步在回答什么：" + s.step());
+            assertFalse(s.authority().isBlank(), "必须写明权威输入来自哪里：" + s.step());
+            assertFalse(s.method().isBlank(), "必须写明用什么方法识别：" + s.step());
+            assertFalse(s.guarantees().isEmpty(), "必须写明正确性保证：" + s.step());
+            assertFalse(s.falsifier().isBlank(), "必须写明什么情况下结论被推翻：" + s.step());
+            assertTrue(s.checkpoints().stream().allMatch(c -> !c.criterion().isBlank()
+                            && !c.expected().isBlank() && !c.observed().isBlank()),
+                    "核对点须有准则/期望/观测：" + s.step());
+        }
+
+        // 控制变量算子也要逐步留痕（3.STRIP_META 等）
+        assertTrue(report.recognitionSteps().stream().anyMatch(s -> s.step().startsWith("3.")));
+
+        Map<String, Object> snap = report.snapshot();
+        assertTrue((Boolean) snap.get("recognitionExplicit"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> steps = (List<Map<String, Object>>) snap.get("recognitionSteps");
+        assertEquals(report.recognitionSteps().size(), steps.size());
+        assertTrue(steps.stream().allMatch(m -> Boolean.TRUE.equals(m.get("selfContained"))));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> guarantee = (Map<String, Object>) snap.get("recognitionGuarantee");
+        assertEquals("NONE", guarantee.get("authorityInferenceByLlm"));
+        assertTrue((Boolean) guarantee.get("allSelfContained"));
+        assertFalse(snap.containsKey("verdict"));
+    }
+
+    @Test
     void allFiveDefectClassesAreCoveredByTheCatalog() {
         Map<String, Object> classes = probe.classes();
         @SuppressWarnings("unchecked")
@@ -254,6 +320,11 @@ class VerificationProbeTest {
         probe.applyMutations(report, lab.run(fx.transcript(), fx.bundle()));
 
         assertTrue(report.trace().size() > before, "控制变量轨迹必须并入报告");
+        assertTrue(report.trace().stream()
+                        .filter(t -> String.valueOf(t.get("step")).startsWith("3."))
+                        .allMatch(t -> String.valueOf(t.get("how")).contains("只改一个输入维度")
+                                && !String.valueOf(t.get("guarantee")).isBlank()),
+                "控制变量轨迹同样必须写明如何变异与预期判据");
         VerificationReport.Finding lexVague = report.findings().stream()
                 .filter(f -> "D3-LEXICON-VAGUE".equals(f.code())).findFirst().orElseThrow();
         assertEquals(VerificationReport.SEV_INFO, lexVague.severity(), "控制变量成立后不再阻断");

@@ -100,3 +100,14 @@ curl -s -H 'Content-Type: application/json' -H 'X-Tenant-Id: bank-a' -H 'X-User-
   -d '{"transcript":"...","baselineVerdict":"MANUAL_REVIEW"}' http://127.0.0.1:18210/api/qc/pipeline/inspect
 curl -s http://127.0.0.1:18211/api/qc/drill/run
 ```
+
+## 9. 灰度验收闭环复验（2026-12-18，基线 `3c539ae`）
+
+修复 5 条阻断级识别缺陷后，按「核实 → 缺陷门禁放行 → 回归固化 → 灰度推演/演练 → 主接口同案例/跨单复测」重新走通阶段 4：
+
+- `POST /api/qc/verify`（`ORIGINAL-2026-YINAIHUA`）：`defectGate.passed=true`、0 阻断、23 条缺陷（12 INFO + 11 WARN）、8/8 控制变量符合预期、响应无 `verdict`。
+- `POST /api/qc/verify/regression`：`verification-regression/v2` 13 例 `APPROVED`，指纹 `61f30977…`。
+- `GET /api/qc/drill/run` → `POST /api/qc/drill/run?apply=true`：准确率 1.0、`v1 → GRAY v2 → ACTIVE v2 → rollback v1`、`ROLLBACK_VERIFIED`。
+- 主接口 `/api/qc/inspect`：2026 同案例 `MANUAL_REVIEW / COMPLIANCE`（17 通过 / 0 违规 / 8 人工）；MIXED 跨单 `CASE_MISMATCH / judged=false`。
+
+完整记录见 `GRAY_ACCEPTANCE_REPORT.md`。正式 STRICT 投产签字仍待同案例权威案例包（待办 #129/#132）。

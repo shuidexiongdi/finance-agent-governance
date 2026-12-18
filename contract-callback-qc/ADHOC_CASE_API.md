@@ -181,4 +181,7 @@ questionUnits[], dataGaps[], qualityConflicts[], gate, diffs, warnings
 | 无 `caseData` | `boundCase.source=FALLBACK_BUILTIN`，不冒充同案例 |
 | 响应含 `verdict` | 否（`report` 与顶层均无） |
 | `POST /verify/regression` | 落库 `verification-regression/v2`，13 例，指纹 `61f30977…` |
-| 全量测试 | `mvn clean test`：67 例通过，0 失败（`VerificationProbeTest` 11 例） |
+| 全量测试 | `mvn clean test`：68 例通过，0 失败（`VerificationProbeTest` 12 例） |
+| 识别过程显式化 | `report.trace[]` 每步含 `how`（如何识别）/ `guarantee`（正确性保证）；`GET /api/qc/verify/classes` 的 `steps` 同口径；控制变量追加 `3.<算子>` 行同样带 `how/guarantee` |
+| 逐步自证账本 | `report.recognitionSteps[]` 每步含 `question / authority / inputs / method / checkpoints / conclusion / guarantees / falsifier / llmRole=NONE / selfContained`；`report.recognitionGuarantee` 给出自证统计与 6 类保证分布。2026 预设实测 14 步全部自证；混用反例同样 14 步全部自证（绑定 `CASE_MISMATCH` 仍产出完整账本） |
+| 全量测试 | `mvn clean test`：69 例通过，0 失败（新增逐步账本断言测试 1 例） |

@@ -301,14 +301,22 @@
       <p style="color:var(--muted);font-size:12px;margin:0 0 12px">
         以<strong>本单</strong>的跟单标准话术 + 保单/客户信息为权威基准，反查引擎「看到的」是否正确：
         对话定位 / 元数据解析 / 语义理解 / 解释确认 四类缺陷 + 案例绑定缺陷，并做控制变量实验。
+        每一步都写明「如何识别」与「正确性保证（判据/防误判缺陷码/可证伪方式）」。
         判定被门禁拒绝时仍产出核实报告；本卡片<strong>不包含 verdict</strong>，与质检结果并列但不混同。
       </p>
       <div class="meta" id="verifyMeta"></div>
       <div id="verifyGate"></div>
 
-      <h3>识别过程 6 步</h3>
-      <table><thead><tr><th style="width:50px">步</th><th style="width:190px">检查对象</th><th>产物</th><th>结论</th></tr></thead>
+      <h3>识别过程 6 步（如何识别 / 正确性保证）</h3>
+      <table><thead><tr><th style="width:46px">步</th><th style="width:140px">检查对象</th><th style="width:230px">如何识别</th><th>产物</th><th style="width:180px">结论</th><th style="width:260px">正确性保证</th></tr></thead>
         <tbody id="verifyTraceBody"></tbody></table>
+
+      <h3>逐步自证账本（每步：识别问题 / 权威输入 / 核对点 / 结论 / 保证 / 可证伪）</h3>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 10px">
+        展开任一步可看到这一步<strong>在回答什么问题、拿什么当权威、逐项核对了什么、凭什么认为结论正确、什么情况会推翻它</strong>。
+        全部步骤自证齐全才记为「识别过程已显式化」。
+      </p>
+      <div id="verifyRecognition"></div>
 
       <h3>缺陷清单</h3>
       <table><thead><tr><th style="width:80px">级别</th><th style="width:160px">缺陷类 / 码</th><th style="width:70px">行号</th><th>权威期望 / 引擎观测 / 说明 / 归属</th><th style="width:150px">回归用例</th></tr></thead>
@@ -1404,7 +1412,8 @@ function renderVerification(d) {
     `<span>缺陷 <b>${esc(sum.total)}</b></span>`,
     `<span>阻断级 <b>${esc(r.blockingCount)}</b></span>`,
     `<span>最高级别 <b>${esc(r.maxSeverity)}</b></span>`,
-    `<span>识别过程 <b>${r.identificationComplete ? '已固化 6 步' : '未完成'}</b></span>`
+    `<span>识别过程 <b>${r.identificationComplete ? '已固化 6 步' : '未完成'}</b></span>`,
+    `<span>逐步自证 <b>${r.recognitionExplicit ? '已显式化' : '未显式化'}</b></span>`
   ].join('');
 
   const notices = [];
@@ -1416,8 +1425,38 @@ function renderVerification(d) {
     .join('');
 
   $('verifyTraceBody').innerHTML = (r.trace || []).map(t =>
-    `<tr><td>${esc(t.step)}</td><td>${esc(t.name)}</td><td>${esc(t.artifact)}</td><td>${esc(t.result)}</td></tr>`
-  ).join('') || '<tr><td colspan="4" class="empty">无</td></tr>';
+    `<tr><td>${esc(t.step)}</td><td>${esc(t.name)}</td><td>${esc(t.how || '')}</td><td>${esc(t.artifact)}</td><td>${esc(t.result)}</td><td>${esc(t.guarantee || '')}</td></tr>`
+  ).join('') || '<tr><td colspan="6" class="empty">无</td></tr>';
+
+  const steps = r.recognitionSteps || [];
+  const rg = r.recognitionGuarantee || {};
+  $('verifyRecognition').innerHTML =
+    `<div class="summary" style="margin-bottom:10px">自证步骤 <b>${esc(rg.selfContainedSteps || 0)}/${esc(rg.steps || 0)}</b>
+       ｜ 全部自证 <b>${rg.allSelfContained ? '是' : '否'}</b>
+       ｜ 权威推断由 LLM 完成：<b>${esc(rg.authorityInferenceByLlm || 'NONE')}</b></div>`
+    + (steps.length ? steps.map((s, i) => `
+      <details style="border:1px solid var(--line,#e5e7eb);border-radius:8px;margin-bottom:8px;padding:8px 10px">
+        <summary style="cursor:pointer">
+          <b>${esc(s.step)}</b> ${esc(s.name)}
+          <span class="${s.selfContained ? 'ok' : 'no'}" style="margin-left:8px">${s.selfContained ? '自证齐全' : '要素缺失'}</span>
+          <span style="color:var(--muted)">（${esc(s.phase)}）</span>
+        </summary>
+        <div style="margin-top:10px;font-size:13px;line-height:1.7">
+          <div><b>① 识别问题：</b>${esc(s.question)}</div>
+          <div><b>② 权威输入：</b>${esc(s.authority)}</div>
+          <div><b>输入快照：</b>${(s.inputs || []).map(x => '<br>· ' + esc(x)).join('')}</div>
+          <div style="margin-top:6px"><b>③ 判定准则 / 如何识别：</b>${esc(s.method)}</div>
+          <table style="margin:8px 0"><thead><tr><th style="width:120px">核对点</th><th>准则</th><th>期望</th><th>实测</th><th style="width:70px">结果</th></tr></thead><tbody>
+            ${(s.checkpoints || []).map(c => `<tr>
+              <td>${esc(c.id)}</td><td>${esc(c.criterion)}</td><td>${esc(c.expected)}</td><td>${esc(c.observed)}</td>
+              <td class="${String(c.outcome).includes('不通过') ? 'no' : 'ok'}">${esc(c.outcome)}</td></tr>`).join('')}
+          </tbody></table>
+          <div><b>④ 结论：</b>${esc(s.conclusion)}</div>
+          <div style="margin-top:6px"><b>⑤ 正确性保证：</b>${(s.guarantees || []).map(g => esc(g.desc || g.id)).join('；')}</div>
+          <div><b>⑥ 可证伪条件：</b>${esc(s.falsifier)}</div>
+          <div style="color:var(--muted)">关联缺陷码：${(s.findingCodes || []).join('、') || '-'} ｜ LLM 参与权威判定：${esc(s.llmRole)}</div>
+        </div>
+      </details>`).join('') : '<div class="empty">无逐步账本（服务可能为旧版本）</div>');
 
   const findings = r.findings || [];
   $('verifyFindingBody').innerHTML = findings.length ? findings.map(f => {

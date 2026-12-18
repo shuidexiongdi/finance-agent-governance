@@ -32,6 +32,42 @@
 
 `identificationComplete = trace.size() >= 6`；不足 6 步时缺陷门禁直接阻断。
 
+### 2.1 每一步如何识别、如何保证正确（显式化）
+
+每步在报告 `trace[]` 中固定包含 `step / name / how / artifact / result / guarantee` 六个字段；
+静态口径也可从 `GET /api/qc/verify/classes` 的 `steps` 获取；页面「识别过程 6 步（如何识别 / 正确性保证）」直接展示两列。
+控制变量每次执行追加 `3.<算子>` 行，同样带 `how/guarantee`。
+
+| 步 | 如何识别（输入 → 操作） | 正确性保证（判据 → 不成立时的缺陷码/门禁） |
+|---|---|---|
+| 1 | 逐行识别显式角色标记（坐席：/客户：）；剥离 `(N分N秒)` 时间戳；无角色行只登记元信息/不可判定，不兜底；保留原始行号；从元信息与坐席正文抽取客户、工号、投保日期、产品、销售人员事实 | 无角色行→`ROLE_MARKER_MISSING`(ERROR)；正文残留时间戳→`TIMESTAMP_IN_BODY`(ERROR)；证据行号越界/空行→`EVIDENCE_LINE_BROKEN`(ERROR)；抽取事实不在权威字段中→`FACT_NOT_AUTHORITATIVE`(WARN) |
+| 2 | 用本次输入重新执行引擎，把解析/分类/锚点/对齐/清洗对照写入 `Diagnostics` 一等产物；对每条应答用 `ResponseClassifier` 现场独立复算并比对诊断值 | 诊断≠独立复算→`CLASSIFICATION_NOT_REPRODUCIBLE`(ERROR)；全量可回放，不依赖缓存或人工描述 |
+| 3 | 8 个算子每次只改一个输入维度（去元信息/去时间戳/去角色标记/角色互换/应答全明确/应答全含糊/轮次反转/截断后半），比较基线 vs 变异指标；未覆盖含糊候选词由分类器现场判定 | 每个算子有明确预期判据，不成立即登记对应缺陷码并计入缺陷门禁；成立也以 `INFO` 留痕、可被证伪；`STRIP_META`/`STRIP_TIMESTAMP` 在原始文本上做行级/正则删除，避免连带误报 |
+| 4 | 标准话术模板渲染并检查与逐字话术一致；2-gram 相似度（阈值 0.35）把坐席句对齐到标准题；按题构建 QuestionUnit（应答序列 + 解释/再确认动作），检查题序、重复题与证据行号 | 渲染≠逐字→`TEMPLATE_VERBATIM_MISMATCH`(ERROR)；未对齐/题号逆序/重复发问逐条带行号登记；对齐率<0.6→`ALIGNMENT_LOW_COVERAGE`(WARN)；补救链截断/丢失→D4 类 ERROR/WARN |
+| 5 | 读取 25 条规则元数据（`layer` / `judgeMode` / `requiredData`），检查规则归属层与所需数据；权威缺口显式登记；每条 finding 归属到具体判定层 | 规则元数据版本化；缺数据→`AUTHORITATIVE_DATA_GAP` / `CHECKED_RESULT_MISSING`(WARN) 转人工，不由 LLM 补全；每条 finding 必带 `attribution` |
+| 6 | 把本案例包（跟单标准话术 + 保单/客户信息）作为唯一权威基准：绑定门禁比对关键字段期望 vs 录音观测；检查基准自身话术渲染/勾选/缺口/口径冲突；反查引擎抽取事实是否落在权威值内 | 关键字段不一致→`BINDING_FIELD_MISMATCH` / `BINDING_REJECTED`(BLOCKER) fail-closed；可观测<2→`INSUFFICIENT_EVIDENCE`；不可观测不当一致→`BINDING_UNOBSERVABLE`(WARN)；核实报告永不产出 verdict；缺陷门禁要求 6 步完整且 0 条 `BLOCKER`/`ERROR` |
+
+### 2.2 逐步自证账本：每一步如何识别、凭什么正确、什么会推翻
+
+`trace[]` 是兼容视图（静态说明 + 本次产物）。真正让「我能准确识别」可被逐步审计的是
+`report.recognitionSteps[]`（模型 `RecognitionStep`，schema `recognition-step/1.0`）。
+每一步都显式给出六要素，缺一即 `selfContained=false`：
+
+| 要素 | 字段 | 含义 |
+|---|---|---|
+| ① 识别问题 | `question` | 这一步在回答什么 |
+| ② 权威输入 | `authority` / `inputs[]` | 用什么当权威、本次实际输入快照；权威只来自本单原文与系统数据，`llmRole=NONE` |
+| ③ 判定准则 | `method` / `checkpoints[]` | 用什么方法识别；逐项核对点含 `criterion / expected / observed / outcome / lineNos / evidence` |
+| ④ 结论 | `conclusion` | 本次输入下的实际结论，引用本次 finding 计数与行号 |
+| ⑤ 正确性保证 | `guarantees[]` | 6 类保证：确定性复算 / 权威反查 / 交叉验证 / 控制变量 / 失败关闭 / 可回指 |
+| ⑥ 可证伪条件 | `falsifier` | 什么情况下这一步的结论被推翻、如何复核 |
+
+- 每个控制变量算子再追加一条 `3.<算子>` 步骤，把「单变量假设 → 期望 → 基线/变异实测 → 成立或证伪」留痕；
+  因此账本步数通常为 `6 + 8 = 14`。
+- 汇总见 `report.recognitionGuarantee`：`steps / selfContainedSteps / allSelfContained / byGuarantee / byPhase / authorityInferenceByLlm`。
+- 页面「逐步自证账本」可逐条展开，看到六要素与核对点，缺陷行号可回指原文。
+- 纪律：账本只回答「引擎看到的是否正确」，不产出 verdict；任一步 `selfContained=false` 即视为识别过程未显式化。
+
 ## 3. 缺陷分类与严重度
 
 | 缺陷类 | 覆盖 | 归属层 |
@@ -91,6 +127,9 @@ schemaVersion / usage / boundCase / report / mutations[] /
 defectGate / regressionPreview[] / evidenceLines{行号→原文}
 ```
 
+`report.trace[]` 每行：`step / name / how / artifact / result / guarantee`；
+`GET /api/qc/verify/classes` 的 `steps` 返回同一份静态口径（step/name/how/guarantee）。
+
 `evidenceLines` 把 finding 引用的行号映射回原始文本，页面据此回指原文。
 
 ## 6. 缺陷 → 回归用例 → 门禁闭环
@@ -147,7 +186,8 @@ defectGate / regressionPreview[] / evidenceLines{行号→原文}
 
 ## 9. 相关文件
 
-- `src/main/java/com/bank/qc/pipeline/DefectDetectionProbe.java`
+- `src/main/java/com/bank/qc/pipeline/DefectDetectionProbe.java`（`STEP_SPECS` + `fillRecognition` + 控制变量逐步账本）
+- `src/main/java/com/bank/qc/pipeline/RecognitionStep.java`（逐步自证模型与 6 类保证）
 - `src/main/java/com/bank/qc/pipeline/VerificationReport.java`
 - `src/main/java/com/bank/qc/pipeline/ControlVariableLab.java`
 - `src/main/java/com/bank/qc/pipeline/VerificationController.java`
