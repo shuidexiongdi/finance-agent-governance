@@ -1,0 +1,8 @@
+{
+  "id": "ORIGINAL-MIXED-DEMO",
+  "title": "反例演示：四类原始输入混用（预期绑定拒绝）",
+  "note": "把最初提供的四类原始输入一次性装入：尹爱华录音 + 2015 保单/客户信息 + 2015 标准话术 + 2015 勾选结果。原始材料明确标注这两组数据不是同一案例。该预设用于验证 fail-closed：ENFORCE+STRICT 下必须返回 CASE_MISMATCH，禁止给出 PASS；如需正常质检请改用 ORIGINAL-2015（补同单录音）或 ORIGINAL-2026-YINAIHUA。",
+  "expected": "CASE_MISMATCH：客户标识、投保日期、险种名称、回访工号等绑定键均不一致",
+  "transcriptRef": "case/samples/real_callback.txt",
+  "caseDataRef": "case/presets/sources/ORIGINAL-2015-EXACT.json"
+}

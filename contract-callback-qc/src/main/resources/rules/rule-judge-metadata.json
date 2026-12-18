@@ -1,0 +1,31 @@
+{
+  "version": "1.0",
+  "description": "25 条扣分规则的判定责任矩阵：判定层 / 判定方式 / 所需权威数据 / 是否允许 LLM 判定",
+  "rules": [
+    {"id":"R01","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["验证信息","出生日期","身份证后四"],"llmAllowed":false,"reason":"需与回访系统验证信息比对，LLM 不得猜系统事实"},
+    {"id":"R02","layer":"L4c","judgeMode":"LLM_SEMANTIC","requiredData":["标准话术","题3身份核对单元"],"llmAllowed":true,"reason":"旁人代答/引导应答的语义与题目归属"},
+    {"id":"R03","layer":"MANUAL","judgeMode":"MANUAL","requiredData":["换证编码"],"llmAllowed":false,"reason":"换证编码只能从回访系统获取，当前数据缺口"},
+    {"id":"R04","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["题级序列","标准话术"],"llmAllowed":false,"reason":"姓名/性别说错后更正，题级确定性序列可判"},
+    {"id":"R05","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["题级序列","标准话术"],"llmAllowed":false,"reason":"验证信息不一致仍开始第4题，题级序列可判"},
+    {"id":"R06","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["回访系统问卷话术","题目覆盖结果"],"llmAllowed":false,"reason":"需与系统问卷话术比对是否遗漏标准用语"},
+    {"id":"R07","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["回访系统问卷话术","完整确认用语"],"llmAllowed":false,"reason":"需与系统问卷话术比对完整确认"},
+    {"id":"R08","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["保单类型标识","电子/纸质保单标识"],"llmAllowed":false,"reason":"需与保单信息比对，当前保单类型标识缺失"},
+    {"id":"R09","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["标准话术","红线词表"],"llmAllowed":false,"reason":"禁用含糊确认话术，确定性红线"},
+    {"id":"R10","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["题级约束","收窄词表"],"llmAllowed":false,"reason":"程度词红线，需题级约束避免合规话术误伤"},
+    {"id":"R11","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["题8保障期间单元"],"llmAllowed":false,"reason":"同话题约束下的最长/最高红线"},
+    {"id":"R12","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["问卷勾选答案"],"llmAllowed":false,"reason":"需与回访系统问卷勾选答案比对"},
+    {"id":"R13","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["问卷勾选答案"],"llmAllowed":false,"reason":"需与回访系统问卷勾选答案比对"},
+    {"id":"R14","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["问卷勾选答案","本人签名标识"],"llmAllowed":false,"reason":"需与回访系统问卷勾选答案比对"},
+    {"id":"R15","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["被保险人姓名","销售人员姓名"],"llmAllowed":false,"reason":"需与保单信息比对，当前姓名脱敏"},
+    {"id":"R16","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["险种名称","附加健康险","权益告知"],"llmAllowed":false,"reason":"需与保单险种信息比对"},
+    {"id":"R17","layer":"L4c","judgeMode":"LLM_SEMANTIC","requiredData":["题目级应答序列","组合应答语义"],"llmAllowed":true,"reason":"组合应答含否定却按肯定处理的语义判定"},
+    {"id":"R18","layer":"L4c","judgeMode":"LLM_SEMANTIC","requiredData":["题目级多轮链","含糊应答语义"],"llmAllowed":true,"reason":"含糊→解释→再确认多轮语义"},
+    {"id":"R19","layer":"L4c","judgeMode":"LLM_SEMANTIC","requiredData":["题目级应答序列","销售误导场景枚举"],"llmAllowed":true,"reason":"存钱/存款场景的语义澄清与追问识别"},
+    {"id":"R20","layer":"L4c","judgeMode":"LLM_SEMANTIC","requiredData":["题目级应答序列","否定应答变体"],"llmAllowed":true,"reason":"双录否定应答语义（含「不接受」等变体）"},
+    {"id":"R21","layer":"L4c","judgeMode":"LLM_SEMANTIC","requiredData":["题目级应答序列","他人引导语义"],"llmAllowed":true,"reason":"他人引导/复述/转译的语义区分"},
+    {"id":"R22","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["标准话术","险种名称关键词"],"llmAllowed":false,"reason":"险种名称逐字比对，题级确定性"},
+    {"id":"R23","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["红线词表"],"llmAllowed":false,"reason":"错误告知现金价值大于保费，确定性红线"},
+    {"id":"R24","layer":"L4a","judgeMode":"DETERMINISTIC","requiredData":["红线词表"],"llmAllowed":false,"reason":"错误告知信息错误无影响，确定性红线"},
+    {"id":"R25","layer":"L4b","judgeMode":"SYSTEM_DATA","requiredData":["回执签收日","电子保单下载日期"],"llmAllowed":false,"reason":"需与保单回执签收日期比对"}
+  ]
+}

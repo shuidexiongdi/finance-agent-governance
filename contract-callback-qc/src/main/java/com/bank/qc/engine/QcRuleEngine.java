@@ -356,4 +356,85 @@ public class QcRuleEngine {
             throw new IllegalStateException(e);
         }
     }
+
+    // ===================== 阶段 2：收缩为 L4a 确定性门禁 =====================
+    //
+    // inspect(String, SkillRuleSpec) 保留为兼容入口（旧管线/旧测试/降级路径），
+    // 新对照式判定管线只走本 gate()：判「禁用话术 + 逐字红线」，
+    // 条件补救/应答冲突/系统比对分别交给 L4b、L4c、人工，不再由词表越权判定。
+
+    /** L4a 收窄后的红线词表：修复 R10 合规话术误伤、R11 跨话题误关联。 */
+    private static final Map<String, List<String>> L4A_PHRASES = Map.ofEntries(
+            Map.entry("R09", List.of("这点您都了解", "这点您都清楚", "您都明白了吗", "这点明白了吗", "都清楚了吧")),
+            Map.entry("R10", List.of("基本能保证", "基本上是", "大概", "一定能", "一定会", "一定没问题")),
+            Map.entry("R11", List.of("最长", "最高")),
+            Map.entry("R23", List.of("现金价值大于", "大于您所交的保费", "退还给您的现金价值大于")),
+            Map.entry("R24", List.of("不会有任何影响", "不会对保险有影响", "不会对保险有任何影响"))
+    );
+
+    /**
+     * L4a 确定性门禁：题级约束后的红线判定，按「违规事实」去重（同句同族只记一次），
+     * 每条证据强制带原始行号。禁用话术与 R23/R24 重叠时只记规则命中，避免双扣。
+     */
+    public List<com.bank.qc.pipeline.VerdictEvidence> gate(
+            com.bank.qc.pipeline.NormalizedTranscript transcript,
+            List<com.bank.qc.pipeline.QuestionUnit> units, SkillRuleSpec spec) {
+        List<com.bank.qc.pipeline.VerdictEvidence> out = new ArrayList<>();
+        java.util.Set<String> facts = new java.util.HashSet<>();
+        for (com.bank.qc.pipeline.NormalizedTranscript.Turn t : transcript.agentTurns()) {
+            String text = t.text().toLowerCase(Locale.ROOT);
+            for (Map.Entry<String, List<String>> e : L4A_PHRASES.entrySet()) {
+                String ruleId = e.getKey();
+                for (String phrase : e.getValue()) {
+                    if (!text.contains(phrase.toLowerCase(Locale.ROOT))) continue;
+                    if ("R11".equals(ruleId) && !sameTopicGuarantee(t.text(), t.originalLineNo(), units)) continue;
+                    addGateFact(out, facts, ruleId, t,
+                            "命中红线话术「" + phrase + "」" + ("R11".equals(ruleId) ? "（同句保障期间约束）" : ""));
+                    break;
+                }
+            }
+        }
+        if (spec != null) {
+            for (Map.Entry<String, String> forbidden : spec.forbidden().entrySet()) {
+                for (com.bank.qc.pipeline.NormalizedTranscript.Turn t : transcript.agentTurns()) {
+                    if (!t.text().toLowerCase(Locale.ROOT).contains(forbidden.getKey().toLowerCase(Locale.ROOT))) continue;
+                    // 与 R23/R24 同族：只保留规则命中，避免同一违规事实双扣
+                    boolean covered = out.stream().anyMatch(v -> v.lineNos().contains(t.originalLineNo())
+                            && (v.ruleId().equals("R23") || v.ruleId().equals("R24")));
+                    if (!covered) {
+                        addGateFact(out, facts, "FORBIDDEN_PHRASE", t,
+                                "禁用话术「" + forbidden.getKey() + "」：" + forbidden.getValue());
+                    }
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void addGateFact(List<com.bank.qc.pipeline.VerdictEvidence> out,
+                                    java.util.Set<String> facts,
+                                    String ruleId,
+                                    com.bank.qc.pipeline.NormalizedTranscript.Turn t,
+                                    String basis) {
+        String key = ruleId + "@" + t.originalLineNo();
+        if (!facts.add(key)) return;
+        out.add(new com.bank.qc.pipeline.VerdictEvidence(ruleId,
+                com.bank.qc.pipeline.VerdictEvidence.MODE_DETERMINISTIC,
+                com.bank.qc.pipeline.VerdictEvidence.LAYER_L4A,
+                basis, List.of(t.originalLineNo()), null, clip(t.text(), 80),
+                true, true, "L4a 确定性红线，规则门禁权威，不可被语义层推翻"));
+    }
+
+    /** R11 同话题约束：同一坐席句必须同时出现程度词与保障期间，或所属题 8 标准话术含保障期间。 */
+    private static boolean sameTopicGuarantee(String text, int lineNo,
+                                              List<com.bank.qc.pipeline.QuestionUnit> units) {
+        String s = text.toLowerCase(Locale.ROOT);
+        if (s.contains("保障期间") || s.contains("保障期限")) return true;
+        if (units == null) return false;
+        return units.stream().anyMatch(u -> u.getNo() == 8
+                && u.getAgentLineNo() == lineNo
+                && u.getStandardScript() != null
+                && (u.getStandardScript().contains("保险期间") || u.getStandardScript().contains("保障期间")));
+    }
 }

@@ -51,6 +51,7 @@
   .badge.PASS { background: var(--pass-bg); color: var(--pass); }
   .badge.FAIL { background: var(--fail-bg); color: var(--fail); }
   .badge.MANUAL_REVIEW { background: var(--review-bg); color: var(--review); }
+  .badge.CASE_MISMATCH { background: var(--review-bg); color: var(--review); }
   .badge.ok { background: var(--pass-bg); color: var(--pass); }
   .badge.warn { background: var(--review-bg); color: var(--review); }
   .meta { display: flex; gap: 24px; flex-wrap: wrap; margin: 14px 0; color: var(--muted); font-size: 13px; }
@@ -107,6 +108,7 @@
 <div class="wrap">
   <div class="tabs">
     <button type="button" class="tab active" data-panel="inspectPanel">质检操作</button>
+    <button type="button" class="tab" data-panel="adhocPanel">自建案例质检</button>
     <button type="button" class="tab" data-panel="skillPanel">技能管理</button>
     <button type="button" class="tab" data-panel="evalPanel">评测管理</button>
     <button type="button" class="tab" data-panel="dataPanel">治理数据</button>
@@ -127,14 +129,24 @@
   <div class="card">
     <h2>2. 回访转写文本</h2>
     <div class="toolbar" style="margin-top:0">
-      <button type="button" id="btnPass">载入合规样本</button>
-      <button type="button" id="btnFail">载入违规样本</button>
+      <button type="button" id="btnPass">同案例合规</button>
+      <button type="button" id="btnFail">同案例违规</button>
+      <button type="button" id="btnReal">非同案例真实文本</button>
       <button type="button" id="btnClear">清空</button>
     </div>
     <div style="margin-top:12px">
       <textarea id="transcript" placeholder="粘贴回访语音转写文本，格式示例：&#10;坐席：您好，请问是张伟先生本人吗？&#10;客户：是的，我是张伟。"></textarea>
     </div>
-    <div class="toolbar">
+    <div class="toolbar" style="align-items:center;gap:10px">
+      <label style="font-size:13px;color:var(--muted)">判定模式</label>
+      <select id="mode" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)">
+        <option value="DIAGNOSTIC">诊断模式（任意文本，红线＋人工）</option>
+        <option value="STRICT">严格模式（须同案例权威数据）</option>
+      </select>
+      <label style="font-size:13px;color:var(--muted)">案例包</label>
+      <select id="caseId" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)">
+        <option value="">自动匹配</option>
+      </select>
       <button type="button" class="primary" id="btnInspect">开始质检</button>
       <span class="loading hidden" id="loading">质检中…</span>
     </div>
@@ -155,6 +167,10 @@
       <span>模型 <b id="model"></b></span>
     </div>
     <div class="summary" id="summary"></div>
+
+    <h3>新管线判定证据（L1→L5，主接口默认）</h3>
+    <div class="meta" id="pipelineMeta"></div>
+    <div id="pipelineDetail" style="margin:8px 0 16px"></div>
 
     <h3>真实规则核对（Excel 25 条扣分规则）</h3>
     <table><thead><tr><th style="width:60px">状态</th><th style="width:180px">规则编号 / 目录</th><th>命中依据</th></tr></thead>
@@ -180,6 +196,132 @@
     </div>
   </div>
   </div><!-- /inspectPanel -->
+
+  <div id="adhocPanel" class="panel">
+    <div class="card">
+      <h2>自建案例质检（快速验证 / 评测 / 诊断）</h2>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 12px">
+        随转写文本一起提供<strong>该单</strong>的保单/客户信息与标准话术，系统按同一套 L1→L5 管线判定，
+        返回标准化结果（<code>qc-result/1.0</code>，含逐规则状态与证据行号）。
+        「开始质检」走 <code>/api/qc/adhoc/inspect</code>（不经治理管线，无 HITL/审计）；
+        「经治理主接口送审」走 <code>/api/qc/inspect</code> 并携带同一份 caseData。
+      </p>
+      <div class="toolbar" style="margin-top:0">
+        <label style="font-size:13px;color:var(--muted)">原始案例</label>
+        <select id="adhocPreset" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text);max-width:420px">
+          <option value="">加载中…</option>
+        </select>
+        <button type="button" id="btnAdhocPreset">载入原始案例</button>
+        <button type="button" id="btnAdhocExample">填入演示示例</button>
+        <button type="button" id="btnAdhocReal">仅载入真实录音</button>
+        <button type="button" id="btnAdhocNormalize">解析预览</button>
+        <button type="button" id="btnAdhocClear">清空</button>
+      </div>
+      <p id="adhocPresetNote" style="font-size:12px;color:var(--muted);margin:8px 0 0"></p>
+      <div class="toolbar" style="margin-top:8px;align-items:center;gap:10px">
+        <label style="font-size:13px;color:var(--muted)">输入形态</label>
+        <select id="adhocInputMode" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)">
+          <option value="text">表格文本（三输入框）</option>
+          <option value="json">结构化 JSON（policyData / standardQuestions / checkedResults）</option>
+        </select>
+      </div>
+      <div id="adhocTextInputs">
+      <div style="margin-top:12px">
+        <label style="font-size:13px;color:var(--muted)">① 回访转写文本</label>
+        <textarea id="adhocTranscript" placeholder="坐席：（0分1秒）您好，请问您是尹爱华女士吗？&#10;客户：（0分5秒）嗯，是吧。"></textarea>
+      </div>
+      <div style="margin-top:12px">
+        <label style="font-size:13px;color:var(--muted)">② 保单 / 客户信息（每行「字段：值」，可直接从 Excel 两列粘贴）</label>
+        <textarea id="adhocPolicy" style="min-height:170px" placeholder="客户标识：尹爱华女士&#10;投保日期：2026年10月31日&#10;险种名称：前海智慧优选2026A养老年金保险分红型&#10;回访工号：691&#10;回执签收日：2026-11-05"></textarea>
+      </div>
+      <div style="margin-top:12px">
+        <label style="font-size:13px;color:var(--muted)">③ 标准话术（每行一题：题号｜题目名称｜标准话术｜勾选状态；也支持「题号：话术」）</label>
+        <textarea id="adhocScript" style="min-height:170px" placeholder="1｜确认本人｜您好，请问您是尹爱华女士吗？&#10;2｜确认投保信息｜…"></textarea>
+      </div>
+      </div><!-- /adhocTextInputs -->
+      <div id="adhocJsonInputs" class="hidden" style="margin-top:12px">
+        <label style="font-size:13px;color:var(--muted)">②+③+勾选结果：结构化 JSON（caseData 对象；回访转写文本仍填在①）</label>
+        <textarea id="adhocJson" style="min-height:320px;font-family:monospace;font-size:12px" placeholder='{"caseId":"ADHOC-001","policyData":{"险种名称":"..."},"standardQuestions":[{"no":1,"name":"确认本人","script":"...","checked":"是"}]}'></textarea>
+        <p style="font-size:12px;color:var(--muted);margin:4px 0 0">
+          结构化优先于文本；<code>policyData</code> 的值请传字符串标量（数字/布尔会自动转字符串）；勾选结果可用每题的 <code>checked</code>，或独立 <code>checkedResults</code>（题号→勾选值）。
+        </p>
+      </div>
+      <div class="toolbar" style="align-items:center;gap:10px">
+        <label style="font-size:13px;color:var(--muted)">判定模式</label>
+        <select id="adhocMode" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)">
+          <option value="STRICT">STRICT（须绑定通过）</option>
+          <option value="DIAGNOSTIC">DIAGNOSTIC（仅红线＋转人工）</option>
+        </select>
+        <label style="font-size:13px;color:var(--muted)">绑定策略</label>
+        <select id="adhocBindingPolicy" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)">
+          <option value="ENFORCE">ENFORCE（默认，不通过即拒绝）</option>
+          <option value="LENIENT">LENIENT（不通过仍判定，但禁止 PASS）</option>
+          <option value="SKIP">SKIP（断言同案例，不校验；非合规结论）</option>
+        </select>
+        <button type="button" class="primary" id="btnAdhocRun">开始质检（快速验证）</button>
+        <button type="button" id="btnAdhocGoverned">经治理主接口送审</button>
+        <button type="button" id="btnAdhocVerify">核实识别过程</button>
+        <span class="loading hidden" id="adhocLoading">处理中…</span>
+      </div>
+    </div>
+
+    <div class="card hidden" id="adhocPreviewCard">
+      <h2>解析预览（派生案例包）</h2>
+      <div class="meta" id="adhocPreviewMeta"></div>
+      <div id="adhocPreviewDetail"></div>
+    </div>
+
+    <div class="card hidden" id="adhocResultCard">
+      <h2>标准化质检结果</h2>
+      <div>
+        <span class="badge" id="adhocVerdict"></span>
+        <span id="adhocRisk" style="margin-left:12px;color:var(--muted)"></span>
+      </div>
+      <div class="meta" id="adhocMeta"></div>
+      <div class="summary" id="adhocSummary"></div>
+      <div id="adhocNotice"></div>
+
+      <h3>违规（自动判定）</h3>
+      <table><thead><tr><th style="width:70px">规则</th><th style="width:110px">层/方式</th><th style="width:70px">行号</th><th>依据 / 系统值 / 实际值</th></tr></thead>
+        <tbody id="adhocViolationBody"></tbody></table>
+
+      <h3>逐规则状态（25 条）</h3>
+      <table><thead><tr><th style="width:70px">规则</th><th style="width:90px">层</th><th style="width:120px">判定方式</th><th style="width:120px">状态</th><th>依据 / 原因</th></tr></thead>
+        <tbody id="adhocRuleBody"></tbody></table>
+
+      <h3>转人工项</h3>
+      <div id="adhocManual"></div>
+
+      <h3>数据缺口与口径冲突</h3>
+      <div id="adhocGaps"></div>
+    </div>
+
+    <div class="card hidden" id="adhocVerifyCard">
+      <h2>核实识别过程（不产出质检结论）</h2>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 12px">
+        以<strong>本单</strong>的跟单标准话术 + 保单/客户信息为权威基准，反查引擎「看到的」是否正确：
+        对话定位 / 元数据解析 / 语义理解 / 解释确认 四类缺陷 + 案例绑定缺陷，并做控制变量实验。
+        判定被门禁拒绝时仍产出核实报告；本卡片<strong>不包含 verdict</strong>，与质检结果并列但不混同。
+      </p>
+      <div class="meta" id="verifyMeta"></div>
+      <div id="verifyGate"></div>
+
+      <h3>识别过程 6 步</h3>
+      <table><thead><tr><th style="width:50px">步</th><th style="width:190px">检查对象</th><th>产物</th><th>结论</th></tr></thead>
+        <tbody id="verifyTraceBody"></tbody></table>
+
+      <h3>缺陷清单</h3>
+      <table><thead><tr><th style="width:80px">级别</th><th style="width:160px">缺陷类 / 码</th><th style="width:70px">行号</th><th>权威期望 / 引擎观测 / 说明 / 归属</th><th style="width:150px">回归用例</th></tr></thead>
+        <tbody id="verifyFindingBody"></tbody></table>
+
+      <h3>控制变量实验（每次只改一个输入维度）</h3>
+      <table><thead><tr><th style="width:150px">算子</th><th>预期</th><th style="width:240px">基线 → 变异后</th><th style="width:90px">符合预期</th><th>说明</th></tr></thead>
+        <tbody id="verifyMutationBody"></tbody></table>
+
+      <h3>回归用例（标签来自权威基准，非引擎输出）</h3>
+      <div id="verifyRegression"></div>
+    </div>
+  </div><!-- /adhocPanel -->
 
   <div id="dataPanel" class="panel">
     <div class="card">
@@ -338,16 +480,26 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const SAMPLE_PASS = `坐席：您好，请问这是张伟先生吗？
-客户：是，我是张伟。
-坐席：好的，感谢您的配合，祝您生活愉快。
-客户：谢谢。`;
+const SAMPLE_PASS = `前海盛世财富终身寿险（万能型） — 客户回访语音文本
+（客户：1680790客户女士 ｜ 回访工号：*** ｜ 投保日期：2015-04-15）
 
-const SAMPLE_FAIL = `坐席：您好，请问是张伟先生本人吗？
-客户：是的。
-坐席：这个产品的收益基本能保证，大概每年五个点，这点您都了解了吗？
-客户：嗯。
-坐席：我查询到您在保满林后，退还给您的现金价值大于您所交的保费。
+坐席：（0分1秒）您好，请问您是1680790客户女士吗？
+客户：是。
+坐席：（0分6秒）您购买的前海盛世财富终身寿险（万能型），保险期间是终身，是一次性缴费的，缴费金额是20000.00元，请问您是否了解？
+客户：嗯，是吧。
+坐席：（0分20秒）请问这份产品的保险责任和责任免除，也就是保什么，不保什么，您是否了解？
+客户：嗯，知道一部分。
+坐席：需要得到您明确答复，再确认一下。
+客户：知道。`;
+
+const SAMPLE_FAIL = `前海盛世财富终身寿险（万能型） — 客户回访语音文本
+（客户：1680790客户女士 ｜ 回访工号：*** ｜ 投保日期：2015-04-15）
+
+坐席：（0分1秒）您好，请问您是1680790客户女士吗？
+客户：是。
+坐席：您购买的前海盛世财富终身寿险（万能型），保险期间是终身，是一次性缴费的，缴费金额是20000.00元，这点您都了解了吗？
+客户：是吧。
+坐席：退还给您的现金价值大于您所交的保费。
 客户：好的。`;
 
 const $ = id => document.getElementById(id);
@@ -367,6 +519,70 @@ function headers() {
     'X-User-Id': $('user').value.trim() || 'demo-user',
     'X-Roles': $('roles').value.trim()
   };
+}
+
+let CASES_LOADED = false;
+async function loadCases() {
+  if (CASES_LOADED) return;
+  try {
+    const d = await api('/api/qc/pipeline/cases');
+    const sel = $('caseId');
+    (d.cases || []).forEach(c => {
+      const o = document.createElement('option');
+      o.value = c.caseId;
+      o.textContent = c.caseId + '（' + c.questions + '题 / ' + c.fingerprint + '）';
+      sel.appendChild(o);
+    });
+    CASES_LOADED = true;
+  } catch (e) { /* 案例目录不可用不阻断质检 */ }
+}
+
+let REAL_SAMPLE = '';
+async function loadRealSample() {
+  if (REAL_SAMPLE) return REAL_SAMPLE;
+  const r = await fetch('/api/qc/samples/real');
+  REAL_SAMPLE = await r.text();
+  return REAL_SAMPLE;
+}
+
+function renderPipeline(engine, p) {
+  const meta = $('pipelineMeta'), detail = $('pipelineDetail');
+  if (!p || !p.binding) {
+    meta.innerHTML = '<span>引擎 <b>' + esc(engine || 'LEGACY_ENGINE') + '</b></span>';
+    detail.innerHTML = '<div class="summary">该结果来自旧引擎回退，未产生新管线证据。</div>';
+    return;
+  }
+  const b = p.binding, g = p.gate || {};
+  meta.innerHTML = [
+    `<span>引擎 <b>${esc(engine || 'NEW_PIPELINE')}</b></span>`,
+    `<span>案例绑定 <b>${esc(b.decision)}</b></span>`,
+    `<span>题目单元 <b>${(p.questionUnits || []).length}</b></span>`,
+    `<span>违规事实 <b>${(p.violations || []).length}</b></span>`,
+    `<span>人工项 <b>${(p.manualItems || []).length}</b></span>`,
+    `<span>门禁 <b>${g.passed ? '通过' : '阻断'}</b></span>`,
+    `<span>指纹 <b>${esc(p.bundleFingerprint || '-')}</b></span>`
+  ].join('');
+  const rows = [];
+  const mode = (p.diagnostics && p.diagnostics.parsing && p.diagnostics.parsing.runMode) || '';
+  if (mode === 'DIAGNOSTIC') {
+    rows.push('<div class="summary" style="border-left:3px solid #f59e0b;padding-left:10px">'
+      + '<b>诊断模式（非合规结论）</b>：案例未绑定，仅 L4a 确定性红线参与判定；'
+      + '其余规则转人工，不计入「满足规则」，也不冒充 PASS。'
+      + '要得到正式质检结论，请在系统登记该保单的权威数据案例包或切换 STRICT 模式。</div>');
+  }
+  if ((b.mismatches || []).length) rows.push('<p><b>绑定不一致：</b>' + esc((b.mismatches || []).join('；')) + '</p>');
+  if ((p.violations || []).length) {
+    rows.push('<table><thead><tr><th>规则</th><th>层/方式</th><th>行号</th><th>依据</th></tr></thead><tbody>'
+      + p.violations.map(v => `<tr><td>${esc(v.ruleId)}</td><td>${esc(v.layer)}/${esc(v.judgeMode)}</td><td>${esc((v.lineNos || []).join(','))}</td><td>${esc(v.basis)}</td></tr>`).join('')
+      + '</tbody></table>');
+  }
+  if ((p.manualItems || []).length) {
+    rows.push('<p><b>人工项：</b>' + esc(p.manualItems.map(m => m.ruleId + ' ' + m.reason).join('；')) + '</p>');
+  }
+  if ((p.diffs || []).length) {
+    rows.push('<p><b>差异归因：</b>' + esc(p.diffs.map(d => d.ruleId + ' ' + d.attribution).join('；')) + '</p>');
+  }
+  detail.innerHTML = rows.join('') || '<div class="summary">案例绑定通过，未产生自动违规；人工项见下表。</div>';
 }
 
 async function api(path, options) {
@@ -396,6 +612,7 @@ function renderResult(d) {
   $('elapsed').textContent = (r.elapsedMs || d.elapsedMs || 0) + ' ms';
   $('model').textContent = r.model || '-';
   $('summary').textContent = d.summary || '';
+  renderPipeline(d.engineMode || r.engineMode, d.pipeline || r.pipeline);
 
   $('mandatoryBody').innerHTML = items.length
     ? items.map(i => `<tr><td class="${i.passed ? 'ok' : 'no'}">${i.passed ? '未命中' : '命中扣分'}</td>
@@ -431,7 +648,12 @@ async function runInspect() {
   try {
     const d = await api('/api/qc/inspect', {
       method: 'POST',
-      body: JSON.stringify({ transcript, sessionId: $('session').value.trim() || 'web-demo' })
+      body: JSON.stringify({
+        transcript,
+        sessionId: $('session').value.trim() || 'web-demo',
+        mode: $('mode').value,
+        caseId: $('caseId').value || null
+      })
     });
     renderResult(d);
     toast('质检完成：' + d.verdict, d.verdict === 'FAIL' ? 'error' : 'success');
@@ -742,8 +964,16 @@ $('btnRestoreRule').onclick = () => toggleBad(false);
 $('btnGate').onclick = runGate;
 $('btnRefreshReports').onclick = () => { loadReports(); loadGateResults(); };
 
-$('btnPass').onclick = () => { $('transcript').value = SAMPLE_PASS; toast('已载入合规样本'); };
-$('btnFail').onclick = () => { $('transcript').value = SAMPLE_FAIL; toast('已载入违规样本'); };
+$('btnPass').onclick = () => { $('transcript').value = SAMPLE_PASS; toast('已载入同案例合规样本'); };
+$('btnFail').onclick = () => { $('transcript').value = SAMPLE_FAIL; toast('已载入同案例违规样本'); };
+$('btnReal').onclick = async () => {
+  try {
+    $('transcript').value = await loadRealSample();
+    $('mode').value = 'DIAGNOSTIC';
+    toast('已载入真实录音（非同案例）：诊断模式只判红线＋转人工；切到 STRICT 可验证 fail-closed');
+  } catch (e) { toast('载入失败：' + e.message, 'error'); }
+};
+loadCases();
 $('btnClear').onclick = () => { $('transcript').value = ''; };
 $('btnInspect').onclick = runInspect;
 $('btnApprove').onclick = () => decide('APPROVED');
@@ -919,6 +1149,363 @@ $('btnAguiViolation').onclick = () => runAgui(
   '坐席：您好，请问是张伟先生本人吗？\n客户：是的。\n坐席：这个产品的收益基本能保证，大概每年五个点，这点您都了解了吗？\n客户：嗯。');
 $('btnAguiApprove').onclick = () => resumeAgui('APPROVED');
 $('btnAguiReject').onclick = () => resumeAgui('REJECTED');
+
+// ===== 自建案例质检（快速验证 / 评测 / 诊断） =====
+function adhocCaseData() {
+  if ($('adhocInputMode').value === 'json') {
+    let obj;
+    try { obj = JSON.parse($('adhocJson').value); }
+    catch (e) { throw new Error('结构化 JSON 解析失败：' + e.message); }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('结构化 JSON 必须是对象');
+    if (!obj.policyData && !obj.policyText) throw new Error('结构化 JSON 需包含 policyData 或 policyText');
+    if (!obj.standardQuestions && !obj.scriptText) throw new Error('结构化 JSON 需包含 standardQuestions 或 scriptText');
+    return obj;
+  }
+  return {
+    policyText: $('adhocPolicy').value,
+    scriptText: $('adhocScript').value
+  };
+}
+
+function setAdhocInputMode() {
+  const json = $('adhocInputMode').value === 'json';
+  $('adhocTextInputs').classList.toggle('hidden', json);
+  $('adhocJsonInputs').classList.toggle('hidden', !json);
+}
+
+function toPolicyText(data) {
+  return Object.entries(data || {}).map(([k, v]) => `${k}：${v}`).join('\n');
+}
+
+function toScriptText(questions) {
+  return (questions || []).map(q => `${q.no}｜${q.name || ('题' + q.no)}｜${q.script || ''}｜${q.checked || ''}`).join('\n');
+}
+
+async function loadAdhocPresets() {
+  try {
+    const d = await api('/api/qc/adhoc/presets');
+    const sel = $('adhocPreset');
+    sel.innerHTML = (d.presets || []).map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('');
+  } catch (e) {
+    $('adhocPreset').innerHTML = '<option value="">预设加载失败</option>';
+  }
+}
+
+async function adhocLoadPreset() {
+  const id = $('adhocPreset').value;
+  if (!id) { toast('请先选择原始案例', 'error'); return; }
+  try {
+    const d = await api('/api/qc/adhoc/presets/' + encodeURIComponent(id));
+    $('adhocTranscript').value = d.transcript || '';
+    const cd = d.caseData || {};
+    $('adhocPolicy').value = toPolicyText(cd.policyData);
+    $('adhocScript').value = toScriptText(cd.standardQuestions);
+    $('adhocJson').value = JSON.stringify(cd, null, 2);
+    $('adhocPresetNote').textContent = [d.title, d.note, '预期：' + d.expected].filter(Boolean).join(' ｜ ');
+    $('adhocPreviewCard').classList.add('hidden');
+    $('adhocResultCard').classList.add('hidden');
+    $('adhocVerifyCard').classList.add('hidden');
+    const mismatch = String(d.expected || '').includes('CASE_MISMATCH');
+    toast('已载入：' + d.title + (mismatch ? '（反例：预期绑定拒绝）' : ''), mismatch ? 'error' : 'success');
+  } catch (e) { toast('预设载入失败：' + e.message, 'error'); }
+}
+
+function setAdhocLoading(on) {
+  $('adhocLoading').classList.toggle('hidden', !on);
+  $('btnAdhocRun').disabled = on;
+  $('btnAdhocGoverned').disabled = on;
+  $('btnAdhocNormalize').disabled = on;
+  $('btnAdhocVerify').disabled = on;
+}
+
+function adhocStatusClass(s) {
+  return s === 'VIOLATION' ? 'no' : (s === 'PASSED' ? 'ok' : '');
+}
+
+function renderAdhocStandard(std, extra) {
+  if (!std || !std.verdict) { toast('未返回标准化结果', 'error'); return; }
+  $('adhocVerdict').textContent = std.verdict;
+  $('adhocVerdict').className = 'badge ' + std.verdict;
+  $('adhocRisk').textContent = '风险等级：' + (std.riskLevel || '-');
+  const b = std.binding || {}, c = std.counts || {};
+  $('adhocMeta').innerHTML = [
+    `<span>模式 <b>${esc(std.mode)}</b></span>`,
+    `<span>绑定策略 <b>${esc(std.bindingPolicy)}</b></span>`,
+    `<span>绑定 <b>${esc(b.decision)}</b>${b.verified ? '（已校验）' : '（未校验）'}</span>`,
+    `<span>结论等级 <b>${esc(std.resultGrade)}</b></span>`,
+    `<span>案例 <b>${esc(std.boundCaseId)}</b></span>`,
+    `<span>指纹 <b>${esc(std.bundleFingerprint)}</b></span>`,
+    `<span>违规 <b>${c.violations}</b></span>`,
+    `<span>人工 <b>${c.manual}</b></span>`,
+    `<span>通过 <b>${c.passed}</b></span>`,
+    `<span>未判定 <b>${c.notEvaluated}</b></span>`,
+    `<span>题目单元 <b>${(std.questionUnits || []).length}</b></span>`,
+    `<span>语义层 <b>${esc(std.semanticAligner)}</b></span>`
+  ].join('');
+  $('adhocSummary').textContent = std.reason || '';
+
+  const notices = [];
+  if (std.resultGrade !== 'COMPLIANCE') {
+    notices.push('本结果为非合规结论（绑定未通过机器校验或处于诊断模式），不得作为正式质检结论。');
+  }
+  if ((b.mismatches || []).length) notices.push('绑定不一致：' + b.mismatches.join('；'));
+  if ((b.unobservable || []).length) notices.push('不可观测字段（录音中未出现，不参与比对）：' + b.unobservable.join('、'));
+  if ((std.warnings || []).length) notices.push('解析告警：' + std.warnings.join('；'));
+  if (extra && extra.usage) notices.push(extra.usage);
+  if (extra && extra.approvalId) notices.push('已挂起人工复核 approvalId=' + extra.approvalId);
+  $('adhocNotice').innerHTML = notices
+    .map(n => `<div class="summary" style="border-left:3px solid #f59e0b;padding-left:10px">${esc(n)}</div>`)
+    .join('');
+
+  const vs = std.violations || [];
+  $('adhocViolationBody').innerHTML = vs.length
+    ? vs.map(v => `<tr><td>${esc(v.ruleId)}</td><td>${esc(v.layer)}/${esc(v.judgeMode)}</td>
+        <td>${esc((v.lineNos || []).join(','))}</td>
+        <td>${esc(v.basis)}<br><span style="color:var(--muted)">系统值：${esc(v.systemValue)} ｜ 实际值：${esc(v.actualValue)}</span></td></tr>`).join('')
+    : '<tr><td colspan="4" class="empty">无自动违规</td></tr>';
+
+  const rs = std.ruleResults || [];
+  $('adhocRuleBody').innerHTML = rs.length
+    ? rs.map(r => `<tr><td>${esc(r.ruleId)}</td><td>${esc(r.layer)}</td>
+        <td>${esc(r.judgeMode)}${r.llmAllowed ? '（LLM 可参与）' : ''}</td>
+        <td class="${adhocStatusClass(r.status)}">${esc(r.status)}${r.confidence && r.confidence !== 'N/A' ? ' / ' + esc(r.confidence) : ''}</td>
+        <td>${esc(r.basis || '')}${r.reason ? '<br><span style="color:var(--muted)">' + esc(r.reason) + '</span>' : ''}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="empty">无</td></tr>';
+
+  const ms = std.manualItems || [];
+  $('adhocManual').innerHTML = ms.length
+    ? '<p>' + ms.map(m => esc(m.ruleId + '（' + m.layer + '）：' + m.reason)).join('；') + '</p>'
+    : '<div class="empty">无</div>';
+
+  const gaps = std.dataGaps || [], qc = std.qualityConflicts || [];
+  const gapHtml = (gaps.length ? '<p><b>数据缺口：</b>' + esc(gaps.join('；')) + '</p>' : '')
+    + (qc.length ? '<p><b>口径冲突：</b>' + esc(qc.map(x => x.id + ' ' + x.note).join('；')) + '</p>' : '');
+  $('adhocGaps').innerHTML = gapHtml || '<div class="empty">无</div>';
+  $('adhocResultCard').classList.remove('hidden');
+}
+
+async function adhocRun() {
+  const transcript = $('adhocTranscript').value;
+  if (!transcript.trim()) { toast('请先填写回访转写文本', 'error'); return; }
+  setAdhocLoading(true);
+  try {
+    const d = await api('/api/qc/adhoc/inspect', {
+      method: 'POST',
+      body: JSON.stringify({
+        transcript,
+        mode: $('adhocMode').value,
+        bindingPolicy: $('adhocBindingPolicy').value,
+        caseData: adhocCaseData()
+      })
+    });
+    renderAdhocStandard(d, { usage: d.usage });
+    toast('自建案例质检完成：' + d.verdict, d.verdict === 'FAIL' ? 'error' : 'success');
+  } catch (e) {
+    toast('质检失败：' + e.message, 'error');
+  } finally {
+    setAdhocLoading(false);
+  }
+}
+
+async function adhocGoverned() {
+  const transcript = $('adhocTranscript').value;
+  if (!transcript.trim()) { toast('请先填写回访转写文本', 'error'); return; }
+  setAdhocLoading(true);
+  try {
+    const d = await api('/api/qc/inspect', {
+      method: 'POST',
+      body: JSON.stringify({
+        transcript,
+        sessionId: 'adhoc-' + Date.now(),
+        mode: $('adhocMode').value,
+        bindingPolicy: $('adhocBindingPolicy').value,
+        caseData: adhocCaseData()
+      })
+    });
+    renderAdhocStandard(d.standard, { approvalId: d.approvalId, usage: '经治理主接口：已计入审计与 HITL 规则' });
+    toast('治理主接口质检完成：' + d.verdict, d.verdict === 'FAIL' ? 'error' : 'success');
+  } catch (e) {
+    toast('质检失败：' + e.message, 'error');
+  } finally {
+    setAdhocLoading(false);
+  }
+}
+
+async function adhocNormalize() {
+  setAdhocLoading(true);
+  try {
+    const d = await api('/api/qc/adhoc/normalize', {
+      method: 'POST',
+      body: JSON.stringify(adhocCaseData())
+    });
+    $('adhocPreviewMeta').innerHTML = [
+      `<span>caseId <b>${esc(d.caseId)}</b></span>`,
+      `<span>指纹 <b>${esc(d.fingerprint)}</b></span>`,
+      `<span>保单字段 <b>${Object.keys(d.policyFields || {}).length}</b></span>`,
+      `<span>题目 <b>${(d.questions || []).length}</b></span>`,
+      `<span>绑定键 <b>${Object.keys(d.bindingKeys || {}).length}</b></span>`,
+      `<span>脱敏白名单 <b>${(d.maskWhitelist || []).length}</b></span>`,
+      `<span>数据缺口 <b>${(d.dataGaps || []).length}</b></span>`
+    ].join('');
+    const bindingRows = Object.entries(d.bindingKeys || {})
+      .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
+    const questionRows = (d.questions || [])
+      .map(q => `<tr><td>${esc(q.no)}</td><td>${esc(q.name)}</td><td>${esc(q.script)}</td><td>${esc(q.checked)}</td></tr>`).join('');
+    const warns = (d.warnings || []).length
+      ? '<p><b>解析告警：</b>' + esc(d.warnings.join('；')) + '</p>' : '';
+    $('adhocPreviewDetail').innerHTML = warns
+      + '<h3>派生绑定键（用于案例绑定校验）</h3>'
+      + '<table><thead><tr><th style="width:180px">绑定键</th><th>系统值</th></tr></thead><tbody>'
+      + (bindingRows || '<tr><td colspan="2" class="empty">无</td></tr>') + '</tbody></table>'
+      + '<h3>标准话术</h3>'
+      + '<table><thead><tr><th style="width:60px">题号</th><th style="width:160px">题目</th><th>标准话术</th><th style="width:150px">勾选</th></tr></thead><tbody>'
+      + (questionRows || '<tr><td colspan="4" class="empty">无</td></tr>') + '</tbody></table>'
+      + '<h3>数据缺口</h3><div>'
+      + ((d.dataGaps || []).length ? esc(d.dataGaps.join('；')) : '无') + '</div>';
+    $('adhocPreviewCard').classList.remove('hidden');
+    toast('解析完成：' + (d.questions || []).length + ' 题 / ' + Object.keys(d.policyFields || {}).length + ' 字段');
+  } catch (e) {
+    toast('解析失败：' + e.message, 'error');
+  } finally {
+    setAdhocLoading(false);
+  }
+}
+
+async function adhocExample() {
+  try {
+    const d = await api('/api/qc/adhoc/example');
+    $('adhocTranscript').value = d.transcript || '';
+    $('adhocPolicy').value = (d.caseData && d.caseData.policyText) || '';
+    $('adhocScript').value = (d.caseData && d.caseData.scriptText) || '';
+    $('adhocJson').value = JSON.stringify(d.caseData || {}, null, 2);
+    $('adhocPresetNote').textContent = '演示示例：保单/话术为演示数据，正式质检请载入原始案例或填入该单真实数据';
+    $('adhocMode').value = d.mode || 'STRICT';
+    $('adhocBindingPolicy').value = d.bindingPolicy || 'ENFORCE';
+    toast('已填入演示示例：保单/话术为演示数据，需替换为该单真实数据');
+  } catch (e) {
+    toast('示例载入失败：' + e.message, 'error');
+  }
+}
+
+// ===== 核实识别过程（不产出质检结论） =====
+function verifySevClass(s) {
+  return (s === 'BLOCKER' || s === 'ERROR') ? 'no' : (s === 'INFO' ? 'ok' : '');
+}
+
+function renderVerification(d) {
+  const r = d.report || {}, bc = d.boundCase || {}, g = d.defectGate || {};
+  const sum = r.summary || {}, lines = d.evidenceLines || {};
+  $('verifyMeta').innerHTML = [
+    `<span>案例 <b>${esc(bc.caseId)}</b></span>`,
+    `<span>基准来源 <b>${esc(bc.source)}</b></span>`,
+    `<span>指纹 <b>${esc(bc.fingerprint)}</b></span>`,
+    `<span>保单字段 <b>${esc(bc.policyFields)}</b></span>`,
+    `<span>题目 <b>${esc(bc.questions)}</b></span>`,
+    `<span>缺陷 <b>${esc(sum.total)}</b></span>`,
+    `<span>阻断级 <b>${esc(r.blockingCount)}</b></span>`,
+    `<span>最高级别 <b>${esc(r.maxSeverity)}</b></span>`,
+    `<span>识别过程 <b>${r.identificationComplete ? '已固化 6 步' : '未完成'}</b></span>`
+  ].join('');
+
+  const notices = [];
+  notices.push(d.usage || '');
+  if (!g.passed) notices.push('缺陷门禁阻断：' + (g.violations || []).join('；'));
+  if ((bc.warnings || []).length) notices.push('解析告警：' + bc.warnings.join('；'));
+  $('verifyGate').innerHTML = notices.filter(Boolean)
+    .map(n => `<div class="summary" style="border-left:3px solid ${g.passed ? '#f59e0b' : '#dc2626'};padding-left:10px">${esc(n)}</div>`)
+    .join('');
+
+  $('verifyTraceBody').innerHTML = (r.trace || []).map(t =>
+    `<tr><td>${esc(t.step)}</td><td>${esc(t.name)}</td><td>${esc(t.artifact)}</td><td>${esc(t.result)}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="empty">无</td></tr>';
+
+  const findings = r.findings || [];
+  $('verifyFindingBody').innerHTML = findings.length ? findings.map(f => {
+    const refs = (f.lineNos || []).map(n => {
+      const txt = lines[String(n)];
+      return txt == null ? ('L' + n) : ('L' + n + '：' + esc(txt));
+    }).join('<br>');
+    return `<tr>
+      <td class="${verifySevClass(f.severity)}">${esc(f.severity)}</td>
+      <td>${esc(f.defectClass)}<br><span style="color:var(--muted)">${esc(f.code)}</span></td>
+      <td>${(f.lineNos || []).join(',') || '-'}</td>
+      <td><b>期望：</b>${esc(f.expected)}<br><b>观测：</b>${esc(f.observed)}<br>
+          <b>说明：</b>${esc(f.detail)}<br>
+          <span style="color:var(--muted)">归属：${esc(f.attribution)}</span>
+          ${refs ? '<br><span style="color:var(--muted)">原文：' + refs + '</span>' : ''}</td>
+      <td>${esc(f.regressionCase) || '-'}</td></tr>`;
+  }).join('') : '<tr><td colspan="5" class="empty">未检出缺陷</td></tr>';
+
+  const muts = d.mutations || [];
+  $('verifyMutationBody').innerHTML = muts.length ? muts.map(m =>
+    `<tr><td>${esc(m.name)}<br><span style="color:var(--muted)">${esc(m.id)}</span></td>
+      <td>${esc(m.expectation)}</td>
+      <td style="font-family:monospace;font-size:11px">${esc(m.baseline)}<br>↓<br>${esc(m.mutated)}</td>
+      <td class="${m.asExpected ? 'ok' : 'no'}">${m.asExpected ? '是' : '否（缺陷）'}</td>
+      <td>${esc(m.note)}<br><span style="color:var(--muted)">${esc(m.attribution)} / ${esc(m.severity)}</span></td></tr>`
+  ).join('') : '<tr><td colspan="5" class="empty">未执行控制变量实验</td></tr>';
+
+  const regs = d.regressionPreview || [];
+  $('verifyRegression').innerHTML = regs.length
+    ? '<table><thead><tr><th style="width:220px">用例</th><th style="width:130px">期望结论</th><th>缺陷码 / 标注依据</th></tr></thead><tbody>'
+      + regs.map(c => `<tr><td>${esc(c.id)}<br><span style="color:var(--muted)">${esc(c.name)}</span></td>
+          <td>${esc(c.expectedVerdict)}</td>
+          <td>${esc((c.metadata || {}).origin)}<br><span style="color:var(--muted)">${esc((c.metadata || {}).labelBasis)}</span></td></tr>`).join('')
+      + '</tbody></table>'
+    : '<div class="empty">无</div>';
+
+  $('adhocVerifyCard').classList.remove('hidden');
+}
+
+async function adhocVerify() {
+  const transcript = $('adhocTranscript').value;
+  if (!transcript.trim()) { toast('请先填写回访转写文本', 'error'); return; }
+  setAdhocLoading(true);
+  try {
+    const d = await api('/api/qc/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        transcript,
+        caseData: adhocCaseData(),
+        includeMutations: true
+      })
+    });
+    renderVerification(d);
+    const s = (d.report && d.report.summary) || {};
+    toast('核实完成：' + (s.total || 0) + ' 条缺陷，最高 ' + ((d.report || {}).maxSeverity || 'NONE'),
+      (d.report || {}).blockingCount ? 'error' : 'success');
+  } catch (e) {
+    toast('核实失败：' + e.message, 'error');
+  } finally {
+    setAdhocLoading(false);
+  }
+}
+
+$('btnAdhocPreset').onclick = adhocLoadPreset;
+$('adhocInputMode').onchange = setAdhocInputMode;
+$('btnAdhocExample').onclick = adhocExample;
+$('btnAdhocReal').onclick = async () => {
+  try {
+    $('adhocTranscript').value = await loadRealSample();
+    toast('已载入真实录音：请补充该单的保单/客户信息与标准话术后再质检');
+  } catch (e) { toast('载入失败：' + e.message, 'error'); }
+};
+$('btnAdhocNormalize').onclick = adhocNormalize;
+$('btnAdhocClear').onclick = () => {
+  $('adhocTranscript').value = '';
+  $('adhocPolicy').value = '';
+  $('adhocScript').value = '';
+  $('adhocJson').value = '';
+  $('adhocPresetNote').textContent = '';
+  $('adhocPreviewCard').classList.add('hidden');
+  $('adhocResultCard').classList.add('hidden');
+  $('adhocVerifyCard').classList.add('hidden');
+};
+$('btnAdhocRun').onclick = adhocRun;
+$('btnAdhocGoverned').onclick = adhocGoverned;
+$('btnAdhocVerify').onclick = adhocVerify;
+setAdhocInputMode();
+loadAdhocPresets();
 </script>
 </body>
 </html>

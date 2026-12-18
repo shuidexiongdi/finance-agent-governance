@@ -55,6 +55,7 @@
     <button class="tab" data-panel="auditPanel">审计查询</button>
     <button class="tab" data-panel="configPanel">配置灰度</button>
     <button class="tab" data-panel="evalPanel">评测管理</button>
+    <button class="tab" data-panel="diagPanel">诊断管线</button>
     <button class="tab" data-panel="skillPanel">技能版本</button>
     <button class="tab" data-panel="approvalPanel">HITL 审批</button>
     <button class="tab" data-panel="rbacPanel">RBAC 权限</button>
@@ -117,6 +118,23 @@
       <h2>报告明细：逐条核对违反规则与证据（点「查看明细」下钻）</h2>
       <div id="evalView"><span class="hint">—</span></div>
       <div id="evalDetailView"></div>
+    </div>
+  </div>
+
+  <div id="diagPanel" class="panel">
+    <div class="card">
+      <h2>诊断管线：机器到底看到了什么（阶段 1 常驻可观测性）</h2>
+      <p class="hint">输入录音转写文本，输出解析轮次、应答分类、锚点命中位置、清洗前后对照、案例绑定与双轨差异归因。基准标签需独立标注，不按引擎输出反推。</p>
+      <div class="toolbar" style="margin-top:0">
+        <button class="primary" onclick="loadCaseBundle()">查看数据契约</button>
+        <button onclick="runDiagnostics()">运行诊断</button>
+        <button onclick="runCompare()">双轨对照</button>
+        <button onclick="runPipeline()">运行新判定管线</button>
+        <button onclick="loadMetadata()">判定责任矩阵</button>
+        <button onclick="genRegression()">生成回归集</button>
+      </div>
+      <textarea id="diagInput" rows="7" style="width:100%;font-size:12px;font-family:monospace" placeholder="粘贴录音转写文本（坐席：/客户： 开头，可带（N分N秒）时间戳与文件头元信息）"></textarea>
+      <div id="diagView"><span class="hint">—</span></div>
     </div>
   </div>
 
@@ -334,6 +352,85 @@ async function loadRbac(){
   const rows=[]; Object.entries(d.matrix).forEach(([role,perms])=>rows.push({role,perms:perms.join(', ')}));
   document.getElementById('rbacView').innerHTML='<p class="hint">当前角色：'+esc((d.currentRoles||[]).join(',')||'无')+'</p>'
     +table(rows,[{label:'角色',key:'role'},{label:'权限点',key:'perms'}]);
+}
+// ===== 诊断管线（阶段 1）=====
+function diagPayload(extra){ return JSON.stringify(Object.assign(
+  {transcript:document.getElementById('diagInput').value}, extra||{})); }
+function renderDiag(d){
+  const p=d.parsing||{}, c=d.cleaningComparison||{}, b=d.binding||{};
+  let html='<h3>① 解析与判定单元</h3>'
+    +'<p class="hint">总行数 '+esc(p.totalLines)+' · 轮次 '+esc(p.turns)
+    +'（坐席 '+esc(p.agentTurns)+' / 客户 '+esc(p.customerTurns)+'）· 元信息 '+esc(p.metaLines)
+    +' · 标准题 '+esc(p.standardQuestions)+' · 系统字段 '+esc(p.policyFields)+'</p>'
+    +table((p.turnsDetail||[]).slice(0,40),[{label:'行号',key:'lineNo'},{label:'角色',key:'role'},
+      {label:'时间戳',key:'timestamp'},{label:'规范化文本',key:'text'}])
+    +'<h3>② 应答分类</h3>'
+    +table(d.classifications||[],[{label:'行号',key:'lineNo'},{label:'文本',key:'text'},
+      {label:'主类',key:'primary'},{label:'组合',key:'combined'},{label:'处置口径',key:'handling'}])
+    +'<h3>③ 锚点命中位置</h3>'
+    +table((d.anchorHits||[]).slice(0,60),[{label:'规则',key:'ruleId'},{label:'锚点',key:'anchor'},
+      {label:'行号',key:'lineNo'},{label:'角色',key:'role'},{label:'文本',key:'text'}])
+    +'<h3>④ 清洗前后对照</h3><pre>'+esc(JSON.stringify(c,null,2))+'</pre>'
+    +'<h3>⑤ 案例绑定（fail-closed）</h3><pre>'+esc(JSON.stringify(b,null,2))+'</pre>'
+    +'<h3>⑥ 差异归因与缺口</h3>'
+    +table(d.diffs||[],[{label:'层',key:'layer'},{label:'规则',key:'ruleId'},{label:'归因',key:'attribution'}])
+    +'<p class="hint">'+esc((d.gapNotes||[]).join(' ｜ '))+'</p>';
+  document.getElementById('diagView').innerHTML=html;
+}
+async function runDiagnostics(){
+  const d=await attempt(()=>api('/api/qc/diagnostics',{method:'POST',body:diagPayload()}),'diagView');
+  if(d) renderDiag(d);
+}
+async function runCompare(){
+  const d=await attempt(()=>api('/api/qc/compare',{method:'POST',
+    body:diagPayload({baselineVerdict:'PASS',baselineHits:[]})}),'diagView');
+  if(!d) return;
+  renderDiag(d.diagnostics||{});
+  document.getElementById('diagView').innerHTML='<h3>双轨对照</h3><pre>'
+    +esc(JSON.stringify({engineVerdict:d.engineVerdict,baselineVerdict:d.baselineVerdict,
+      engineHits:d.engineHits,diffCount:d.diffCount,suggestedCases:d.suggestedCases},null,2))
+    +'</pre>'+document.getElementById('diagView').innerHTML;
+}
+async function loadCaseBundle(){
+  const d=await attempt(()=>api('/api/qc/case-bundle'),'diagView');
+  if(d) document.getElementById('diagView').innerHTML='<pre>'+esc(JSON.stringify(d,null,2))+'</pre>';
+}
+async function runPipeline(){
+  const d=await attempt(()=>api('/api/qc/pipeline/inspect',{method:'POST',
+    body:diagPayload({baselineVerdict:'MANUAL_REVIEW',baselineHits:[]})}),'diagView');
+  if(!d) return;
+  const g=d.gate||{}, b=d.binding||{};
+  let html='<h3>对照式判定管线结论</h3><p class="hint">'+esc(d.reason)+'</p>'
+    +'<div class="stat-grid">'
+    +'<div><b>'+esc(d.verdict)+'</b><br>判定终态（judged='+esc(d.judged)+'）</div>'
+    +'<div><b>'+esc(d.deduction)+'</b><br>去重违规扣分</div>'
+    +'<div><b>'+esc(b.decision)+'</b><br>案例绑定</div>'
+    +'<div><b>'+esc(g.passed)+'</b><br>规则级门禁</div>'
+    +'<div><b>'+esc(d.semanticAligner)+'</b><br>语义判定层</div>'
+    +'<div><b>'+esc((d.manualItems||[]).length)+'</b><br>人工项（不计入满足规则）</div></div>'
+    +'<h3>违规事实（去重、带证据行号）</h3>'
+    +table(d.violations||[],[{label:'规则',key:'ruleId'},{label:'层',key:'layer'},
+      {label:'行号',key:'lineNos'},{label:'依据',key:'basis'},{label:'实际值',key:'actualValue'}])
+    +'<h3>人工/数据缺口项</h3>'
+    +table(d.manualItems||[],[{label:'规则',key:'ruleId'},{label:'原因',key:'reason'}])
+    +'<h3>题目级判定单元</h3>'
+    +table((d.questionUnits||[]).slice(0,20),[{label:'题号',key:'no'},{label:'名称',key:'name'},
+      {label:'坐席行',key:'agentLineNo'},{label:'对齐分',key:'alignmentScore'},{label:'差异题',key:'differenceQuestion'}])
+    +'<h3>门禁切片</h3>'+table(g.slices||[],[{label:'切片',key:'key'},{label:'总数',key:'total'},
+      {label:'可验证',key:'verifiable'},{label:'违规',key:'violations'},{label:'准确率',key:'accuracy'}])
+    +'<h3>差异归因</h3>'+table(d.diffs||[],[{label:'层',key:'layer'},
+      {label:'规则',key:'ruleId'},{label:'归因',key:'attribution'}]);
+  document.getElementById('diagView').innerHTML=html;
+}
+async function loadMetadata(){
+  const d=await attempt(()=>api('/api/qc/pipeline/metadata'),'diagView');
+  if(d) document.getElementById('diagView').innerHTML='<pre>'+esc(JSON.stringify(d,null,2))+'</pre>';
+}
+async function genRegression(){
+  const d=await attempt(()=>api('/api/qc/eval/regression',{method:'POST',
+    body:diagPayload({version:'v1'})}),'diagView');
+  if(d){ toast('回归集已生成：'+d.caseCount+' 条','success');
+    document.getElementById('diagView').innerHTML='<pre>'+esc(JSON.stringify(d,null,2))+'</pre>'; }
 }
 // 进入各页签时按需加载
 const origOnclick=window.onclick;

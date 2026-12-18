@@ -29,6 +29,7 @@ import com.bank.agent.governance.security.InputSecurityException;
 import com.bank.qc.agent.QcAgentFactory;
 import com.bank.qc.engine.QcRuleEngine;
 import com.bank.qc.model.QcResult;
+import com.bank.qc.pipeline.QcPipeline;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -68,6 +69,11 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
     private final com.bank.agent.governance.memory.Tokenizer tokenizer;
     private final com.bank.agent.governance.memory.MemoryService memoryService;
     private final com.bank.qc.agent.LlmUsageTracker usageTracker;
+    private final QcPipeline primaryPipeline;
+    private final boolean mainPipelineEnabled;
+    private final com.bank.qc.pipeline.StandardQcResultAssembler standardAssembler;
+    private final com.bank.qc.pipeline.CaseBundleRegistry caseRegistry;
+    private final com.bank.qc.pipeline.CaseBundleLoader caseLoader;
 
     /**
      * 演示用：模拟"候选版本规则改坏"——把违规样本误判为 PASS。
@@ -85,7 +91,12 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
                      GovernanceProperties governanceProps,
                      com.bank.agent.governance.memory.Tokenizer tokenizer,
                      java.util.Optional<com.bank.agent.governance.memory.MemoryService> memoryService,
-                     com.bank.qc.agent.LlmUsageTracker usageTracker) {
+                     com.bank.qc.agent.LlmUsageTracker usageTracker,
+                     QcPipeline primaryPipeline,
+                     @org.springframework.beans.factory.annotation.Value("${qc.pipeline.main-enabled:true}") boolean mainPipelineEnabled,
+                     com.bank.qc.pipeline.StandardQcResultAssembler standardAssembler,
+                     com.bank.qc.pipeline.CaseBundleRegistry caseRegistry,
+                     com.bank.qc.pipeline.CaseBundleLoader caseLoader) {
         this.pipeline = pipeline;
         this.invoker = invoker;
         this.ruleEngine = ruleEngine;
@@ -97,17 +108,47 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
         this.tokenizer = tokenizer;
         this.memoryService = memoryService.orElse(null);
         this.usageTracker = usageTracker;
+        this.primaryPipeline = primaryPipeline;
+        this.mainPipelineEnabled = mainPipelineEnabled;
+        this.standardAssembler = standardAssembler;
+        this.caseRegistry = caseRegistry;
+        this.caseLoader = caseLoader;
     }
 
     /** 质检主流程：高风险结论（FAIL）通过 @Sensitive 切面挂起等待人工审批。 */
     public QcResult inspect(String transcript, String sessionId) {
-        return doInspect(transcript, sessionId, false).result();
+        return inspect(transcript, sessionId, "STRICT", null);
+    }
+
+    /**
+     * 指定判定模式与案例包。mode=STRICT：绑定失败即 CASE_MISMATCH（合规口径）；
+     * mode=DIAGNOSTIC：未绑定时只跑 L4a 红线，其余转人工，明确标注非合规结论。
+     */
+    public QcResult inspect(String transcript, String sessionId, String mode, String caseId) {
+        return doInspect(transcript, sessionId, false, mode, caseId, null, null).result();
+    }
+
+    /**
+     * 外部送审入口：可随文本一起送入该单案例数据（保单/客户信息 + 标准话术）与绑定策略。
+     *
+     * @param adhocBundle   调用方提供的案例包（为空时按 caseId/自动匹配使用已注册案例）
+     * @param bindingPolicy ENFORCE（默认）/ LENIENT / SKIP
+     */
+    public QcResult inspect(String transcript, String sessionId, String mode, String caseId,
+                            com.bank.qc.pipeline.CaseBundle adhocBundle, String bindingPolicy) {
+        return doInspect(transcript, sessionId, false, mode, caseId, adhocBundle, bindingPolicy).result();
     }
 
     /**
      * @param forEval 评测跑批时为 true：样本由 EvalRunner 统一落库，管线 EvalCaptureHook 不再重复写。
      */
     private Inspection doInspect(String transcript, String sessionId, boolean forEval) {
+        return doInspect(transcript, sessionId, forEval, "STRICT", null, null, null);
+    }
+
+    private Inspection doInspect(String transcript, String sessionId, boolean forEval,
+                                 String mode, String caseId,
+                                 com.bank.qc.pipeline.CaseBundle adhocBundle, String bindingPolicy) {
         long start = System.currentTimeMillis();
         // 阶段四-1：按当前租户从 SkillsHub 解析生效技能版本，供规则模型 / 降级引擎使用。
         // 若未发布任何版本则回退内置默认规则（version=null）。
@@ -116,7 +157,8 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
 
         try {
             InvocationResult invocation = pipeline.invoke(request,
-                    ctx -> executeInspection(ctx, transcript, sessionId, start, activeSpec));
+                    ctx -> executeInspection(ctx, transcript, sessionId, start, activeSpec, forEval,
+                            mode, caseId, adhocBundle, bindingPolicy));
             QcResult result = invocation.value(QcResult.class);
             if (result == null) {
                 throw new IllegalStateException("质检管线未返回结构化结果");
@@ -235,9 +277,115 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
                 result.getResponseCategories(), result.getDeduction(), transcript);
     }
 
-    /** 管线中的实际业务执行器：AgentScope Agent + 规则兜底 + HITL + 评测埋点。 */
+    /**
+     * 管线中的实际业务执行器。
+     * 主路径：QcPipeline（L1→L5 对照式判定）；异常时回退旧词表引擎。
+     * 评测路径：保持旧引擎，确保既有 16 例评测集口径不变。
+     */
     private QcResult executeInspection(InvocationContext ctx, String transcript,
-                                       String sessionId, long start, SkillRuleSpec activeSpec) {
+                                       String sessionId, long start, SkillRuleSpec activeSpec,
+                                       boolean forEval) {
+        return executeInspection(ctx, transcript, sessionId, start, activeSpec, forEval,
+                "STRICT", null, null, null);
+    }
+
+    private QcResult executeInspection(InvocationContext ctx, String transcript,
+                                       String sessionId, long start, SkillRuleSpec activeSpec,
+                                       boolean forEval, String mode, String caseId,
+                                       com.bank.qc.pipeline.CaseBundle adhocBundle,
+                                       String bindingPolicy) {
+        if (!forEval && mainPipelineEnabled) {
+            try {
+                QcPipeline.RunOptions options = adhocBundle != null
+                        ? QcPipeline.RunOptions.withBundle(adhocBundle, mode, bindingPolicy)
+                        : new QcPipeline.RunOptions(mode, caseId, null, bindingPolicy);
+                QcPipeline.PipelineOutcome outcome = primaryPipeline.run(
+                        transcript, activeSpec, null, null, options);
+                QcResult primary = toPrimaryResult(outcome, transcript);
+                primary.setStandard(standardAssembler.assemble(outcome,
+                        adhocBundle != null ? adhocBundle : resolveBundle(outcome), List.of()));
+                return finishInspection(ctx, primary, transcript, start);
+            } catch (Exception e) {
+                log.error("新判定管线异常，回退旧词表引擎", e);
+            }
+        }
+        return executeLegacyInspection(ctx, transcript, sessionId, start, activeSpec);
+    }
+
+    /** 按本次实际绑定的 caseId 取回案例包，供标准化结果填充数据缺口与口径冲突。 */
+    private com.bank.qc.pipeline.CaseBundle resolveBundle(QcPipeline.PipelineOutcome outcome) {
+        Object bound = outcome.diagnostics().getParsing().get("boundCaseId");
+        com.bank.qc.pipeline.CaseBundle b = bound == null ? null : caseRegistry.get(String.valueOf(bound));
+        return b != null ? b : caseLoader.get();
+    }
+
+    /** 把新管线结果映射到兼容的 QcResult，并附加逐层证据快照。 */
+    @SuppressWarnings("unchecked")
+    private QcResult toPrimaryResult(QcPipeline.PipelineOutcome outcome, String transcript) {
+        QcResult r = new QcResult();
+        r.setVerdict(outcome.verdict());
+        r.setRiskLevel(outcome.riskLevel());
+        r.setSummary(outcome.reason());
+        r.setDeduction(outcome.deduction());
+        r.setEngineMode("NEW_PIPELINE");
+        r.setPipeline(outcome.snapshot());
+        r.setTranscriptHash(digest(transcript));
+        Map<String, Object> parsing = outcome.diagnostics().getParsing();
+        Object total = parsing.get("totalLines");
+        r.setTotalLines(total instanceof Integer i ? i : 0);
+        r.setModel(outcome.semanticAligner());
+        r.setResponseCategories(outcome.diagnostics().getClassifications().stream()
+                .map(row -> String.valueOf(row.getOrDefault("lineNo", "?")) + ":"
+                        + String.valueOf(row.getOrDefault("primary", "UNKNOWN"))
+                        + "/" + String.valueOf(row.getOrDefault("combined", "")))
+                .toList());
+
+        java.util.List<QcResult.Issue> issues = new java.util.ArrayList<>();
+        for (var e : outcome.violations()) {
+            QcResult.Issue issue = new QcResult.Issue();
+            issue.setCode(e.ruleId());
+            issue.setSeverity("HIGH");
+            issue.setQuote(e.basis());
+            issue.setLineNo(e.lineNos() == null || e.lineNos().isEmpty() ? -1 : e.lineNos().get(0));
+            issue.setDetail(e.layer() + "/" + e.judgeMode() + "：" + e.reason());
+            issues.add(issue);
+        }
+        for (var e : outcome.manualItems()) {
+            QcResult.Issue issue = new QcResult.Issue();
+            issue.setCode(e.ruleId() + "_REVIEW");
+            issue.setSeverity("MEDIUM");
+            issue.setQuote("需比对系统数据");
+            issue.setLineNo(-1);
+            issue.setDetail("人工项（不计入自动违规）：" + e.reason());
+            issues.add(issue);
+        }
+        r.setIssues(issues);
+
+        java.util.List<QcResult.CheckItem> items = new java.util.ArrayList<>();
+        for (var e : outcome.allEvidence()) {
+            QcResult.CheckItem item = new QcResult.CheckItem();
+            item.setCode(e.ruleId());
+            item.setLabel(e.layer() + "/" + e.judgeMode());
+            item.setPassed(!e.violation() && e.verifiable());
+            item.setEvidence(e.verifiable() ? e.basis() : "人工项：" + e.reason());
+            items.add(item);
+        }
+        r.setMandatoryItems(items);
+        if (!outcome.gateResult().passed()) {
+            QcResult.Issue issue = new QcResult.Issue();
+            issue.setCode("PIPELINE_GATE_BLOCKED");
+            issue.setSeverity("HIGH");
+            issue.setQuote("门禁");
+            issue.setLineNo(-1);
+            issue.setDetail("门禁未通过；违规项：" + String.join("、", outcome.gateResult().violations()));
+            issues.add(issue);
+        }
+        return r;
+    }
+
+    /** 旧路径：AgentScope Agent + 规则兜底 + 评测埋点。 */
+    private QcResult executeLegacyInspection(InvocationContext ctx, String transcript,
+                                             String sessionId, long start, SkillRuleSpec activeSpec) {
         // 把生效规则集编码进 prompt 的专用标记区：AgentScope 内部走 Reactor 调度，
         // ThreadLocal 会跨线程丢失，故用文本传递（与转写正文用不同标记，互不污染）。
         String memoryText = "";
@@ -286,6 +434,12 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
             result.setIssues(List.of());
         }
 
+        return finishInspection(ctx, result, transcript, start);
+    }
+
+    /** 两条判定路径共用的治理尾部：HITL、风险/模型上下文、token 审计、摘要与评测样本。 */
+    private QcResult finishInspection(InvocationContext ctx, QcResult result,
+                                      String transcript, long start) {
         Boolean resumeApproved = ctx.getAttribute("agui.resumeApproved", Boolean.class);
         if ("FAIL".equals(result.getVerdict()) && !Boolean.TRUE.equals(resumeApproved)) {
             try {
@@ -298,15 +452,12 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
                 log.info("FAIL 结论已挂起 approvalId={}", e.getApprovalId());
             }
         }
-
         result.setElapsedMs(System.currentTimeMillis() - start);
         RiskLevel risk = parseRisk(result.getRiskLevel());
         boolean complianceReject = "FAIL".equals(result.getVerdict());
         ctx.setDecision(result.getVerdict());
         ctx.setRisk(risk);
         ctx.setModel(result.getModel());
-        // 真实模型用量：由适配层按 transcript 记录，这里消费后落审计/评测/可观测。
-        // 规则模型（demo）不写 tracker，保持原行为 tokens=0。
         io.agentscope.core.model.ChatUsage usage = usageTracker.consume(transcript);
         if (usage != null) {
             ctx.setTokens(usage.getTotalTokens());
@@ -320,7 +471,6 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
         } else {
             ctx.setTokens(0);
         }
-
         String resultDigest;
         try {
             resultDigest = AuditLogger.digest(objectMapper.writeValueAsString(result));
@@ -328,13 +478,10 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
             resultDigest = AuditLogger.digest(String.valueOf(result));
         }
         ctx.setAttribute("result.digest", resultDigest);
-        // 记忆层：给 MemoryHook 提供可读的结论摘要（QcResult 未重写 toString）
         ctx.setAttribute("memory.assistant.text",
                 "质检结论=" + result.getVerdict() + "(" + result.getRiskLevel() + ")：" + result.getSummary());
-        // presentation 层：业务侧显式标记本次结论是否真正挂起人工复核
         ctx.setAttribute(com.bank.agent.governance.runtime.hook.PresentationMetricsHook.HITL_ATTRIBUTE,
                 result.getApprovalId() != null);
-
         GovernanceService.PreflightResult preflight =
                 ctx.getAttribute("preflight", GovernanceService.PreflightResult.class);
         String intentId = preflight != null && preflight.route().matched()
@@ -499,7 +646,7 @@ public class QcService implements EvalCaseExecutor, AguiAdapter {
         SkillRuleSpec spec = resolveActiveSpec();
         String versionLabel = activeVersionLabel();
         return ctx -> {
-            QcResult r = executeInspection(ctx, transcript, session, start, spec);
+            QcResult r = executeInspection(ctx, transcript, session, start, spec, false);
             r.setSkillVersion(versionLabel);
             return r;
         };

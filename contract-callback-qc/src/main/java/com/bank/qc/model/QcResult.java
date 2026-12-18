@@ -1,7 +1,9 @@
 package com.bank.qc.model;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 契约回访质检结构化结果。字段与 SKILL.md 输出契约一致。
@@ -31,6 +33,20 @@ public class QcResult {
     private int deduction;
     /** 客户应答分类证据（材料 Sheet2 五类词库）。 */
     private java.util.List<String> responseCategories = new ArrayList<>();
+    /** 实际判定引擎：NEW_PIPELINE（L1-L5 对照管线）/ LEGACY_ENGINE（旧词表回退）。 */
+    private String engineMode = "LEGACY_ENGINE";
+    /** 新管线的逐层证据快照（案例绑定、题目单元、违规、人工项、门禁）。 */
+    private Map<String, Object> pipeline = new java.util.LinkedHashMap<>();
+    /** 标准化对外结果（qc-result/1.0：逐规则状态、证据行号、数据缺口、口径冲突）。 */
+    private Map<String, Object> standard = new java.util.LinkedHashMap<>();
+
+    public Map<String, Object> getStandard() { return standard; }
+    public void setStandard(Map<String, Object> standard) { this.standard = standard; }
+
+    public String getEngineMode() { return engineMode; }
+    public void setEngineMode(String engineMode) { this.engineMode = engineMode; }
+    public Map<String, Object> getPipeline() { return pipeline; }
+    public void setPipeline(Map<String, Object> pipeline) { this.pipeline = pipeline; }
 
     public static class Issue {
         private String code;

@@ -376,3 +376,14 @@ curl -H 'X-Tenant-Id: bank-b' -H 'X-Roles: QC' -H 'Content-Type: application/jso
 
 已补齐：数据集元数据/不可变性、四层观测、分层门禁、逐例回归、重复运行稳定性、环境快照。
 仍需：经过人工校准的 LLM judge、标注持久化与一致性系数、线上 trace 采样回流、评测产物多租户隔离与 RLS、统计置信区间、独立验证审批工作流、高风险变更的委员会签核。
+
+## 12. 对照式质检判定管线（阶段 0–4 已落地）
+
+依据 `DIAGNOSIS_DRIVEN_REDESIGN.md` 分阶段实现，详见 `PIPELINE_IMPLEMENTATION.md`。
+
+- **数据契约**：`case/case-bundle.json`（13 题话术模板 + 28 系统字段 + 口径冲突 + 数据缺口 + 脱敏白名单），`CaseBindingGate` fail-closed，绝不跨单比对。
+- **判定单元**：`QuestionUnit`（题号/渲染后标准话术/坐席实际话术/应答序列/解释再确认动作/证据行号），替代文本行。
+- **三层判定**：L4a 确定性门禁（`QcRuleEngine.gate`）、L4b 系统数据核对、L4c 语义对齐（默认离线词库基线，可选 `@Primary` 真实 LLM），25 条规则的 `judgeMode/requiredData/llmAllowed` 见 `rules/rule-judge-metadata.json`。
+- **门禁与演练**：`PipelineEvalGate` 按规则/层切片；`/api/qc/drill/run` 做抽样复核 → 门禁 → 灰度 → 转正 → 回滚演练。
+- **主要接口**：`/api/qc/pipeline/inspect`、`/api/qc/pipeline/metadata`、`/api/qc/diagnostics`、`/api/qc/compare`、`/api/qc/case-bundle`、`/api/qc/eval/regression`；管理页「诊断管线」页签可操作。
+- **兼容**：旧 `/api/qc/inspect` 与评测集 `contract-callback-qc` 行为不变，新管线独立灰度。

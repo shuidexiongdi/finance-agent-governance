@@ -127,6 +127,10 @@ management:
       application: contract-callback-qc
 
 qc:
+  # 主接口 /api/qc/inspect 默认走 L1-L5 对照判定管线；异常自动回退旧词表引擎。
+  # 评测跑批固定走旧引擎，保证历史 16 例评测口径不变。
+  pipeline:
+    main-enabled: true
   workspace: /tmp/agent-workspaces/quality_inspect
   # 审计冷归档根目录：复用 AgentScope FilesystemTranscriptStore，按 tenant/agent/session 分片。
   audit:
