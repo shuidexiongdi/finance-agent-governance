@@ -183,5 +183,17 @@ questionUnits[], dataGaps[], qualityConflicts[], gate, diffs, warnings
 | `POST /verify/regression` | 落库 `verification-regression/v2`，13 例，指纹 `61f30977…` |
 | 全量测试 | `mvn clean test`：68 例通过，0 失败（`VerificationProbeTest` 12 例） |
 | 识别过程显式化 | `report.trace[]` 每步含 `how`（如何识别）/ `guarantee`（正确性保证）；`GET /api/qc/verify/classes` 的 `steps` 同口径；控制变量追加 `3.<算子>` 行同样带 `how/guarantee` |
-| 逐步自证账本 | `report.recognitionSteps[]` 每步含 `question / authority / inputs / method / checkpoints / conclusion / guarantees / falsifier / llmRole=NONE / selfContained`；`report.recognitionGuarantee` 给出自证统计与 6 类保证分布。2026 预设实测 14 步全部自证；混用反例同样 14 步全部自证（绑定 `CASE_MISMATCH` 仍产出完整账本） |
-| 全量测试 | `mvn clean test`：69 例通过，0 失败（新增逐步账本断言测试 1 例） |
+| 逐步自证账本 | `report.recognitionSteps[]` 每步含 `question / authority / inputs / method / checkpoints / conclusion / guarantees / falsifier / llmRole=NONE / selfContained / status`；`report.recognitionGuarantee` 给出自证统计与 6 类保证分布。2026 预设实测 14 步全部自证；混用反例同样 14 步全部自证（绑定 `CASE_MISMATCH` 仍产出完整账本） |
+| 人话摘要 | `report.humanSummary`：`headline`（一句话结论）/ `trust`（可采信 / 暂不可采信）/ `tone`（ok/warn/no）/ `explain` / `attention[]`（需人工留意的 WARN 类，中文标题 + 人话说明 + 行号）/ `confirmed[]`（已人工确认口径）/ `stats`；仍不含 verdict |
+| 全量测试 | `mvn test`：70 例通过，0 失败（`VerificationProbeTest` 14 例，含人话摘要与口径一致性断言） |
+
+## 11. 用例级明细与摘要适用范围（2026-12-18）
+
+| 项 | 内容 |
+|---|---|
+| `report.recognitionSteps[].caseEvidence[]` | 每步携带当前用例的真实执行产物表：`title / note / columns / rows`；六步分别给出逐句解析、分类逐条、控制变量对照、逐句对齐与题目单元、规则责任与缺口、绑定键逐键对照。统计数字不再是唯一可见内容 |
+| `report.humanSummary.blockingReasons[]` | 不可采信时首屏列出阻断原因（人话标题 + 说明 + 行号），不再让人翻「已确认口径」 |
+| `report.humanSummary.trustScope` | 明示 `trust` 只覆盖识别过程，不含合规/违规结论；`headline` 同步带「（仅评机器有没有看对，不代表这单合规或违规）」 |
+| 步骤 `displayConclusion` | 未通过步骤自动带「原因：…」（缺陷人话说明或未通过核对点的期望/实测），不再只写「详见缺陷清单」 |
+| 页面 | 每步展开后显示用例明细表（第一张默认展开、限高可滚动），行号点击跳回①转写文本对应行 |
+| 全量测试 | `mvn clean test`：72 例通过，0 失败（新增用例明细与摘要适用范围断言 2 例） |

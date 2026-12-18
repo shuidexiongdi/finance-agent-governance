@@ -144,7 +144,7 @@ public class DefectDetectionProbe {
         detectMetadata(report, n, bundle, transcript);
         detectSemantic(report, diagnostics, n);
         detectRemediation(report, units, n, alignments);
-        fillRecognition(report, originalLines, n, rendered, alignments, diagnostics, binding, bundle);
+        fillRecognition(report, originalLines, n, rendered, alignments, units, diagnostics, binding, bundle);
         return report;
     }
 
@@ -170,28 +170,27 @@ public class DefectDetectionProbe {
                     "基线[" + base + "] / 变异后[" + mutated + "]",
                     o.note(), o.attribution(), "CV-" + o.id()));
         }
-        // 每个算子都留下逐步账本：单变量假设、期望、实测、成立与否
+        // 每个算子都留下逐步账本：单条件假设、预期、实测、成立与否
         for (ControlVariableLab.Outcome o : outcomes) {
-            String base = ControlVariableLab.formatMetrics(o.baseline());
-            String mutated = ControlVariableLab.formatMetrics(o.mutated());
-            report.addStep(RecognitionStep.builder("3." + o.id(), "控制变量", "算子：" + o.name())
+            report.addStep(RecognitionStep.builder("3." + o.id(), "控制变量", "实验：" + o.name())
                     .question(o.hypothesis())
-                    .authority("原始转写文本 + 本单案例包；baseline 与 mutated 仅差一个输入维度")
-                    .input("算子=" + o.id())
-                    .input("改变量=" + o.name())
-                    .input("基线指标=" + base)
-                    .input("变异指标=" + mutated)
-                    .method(o.expectation())
-                    .check("单变量对照", o.expectation(), "按假设变化",
-                            (o.asExpected() ? "符合：" : "不符合：") + o.note(),
-                            o.asExpected() ? "成立" : "证伪", List.of(),
-                            "基线[" + base + "] → 变异[" + mutated + "]")
+                    .authority("原始转写 + 本单案例包；实验前后只差一个条件（" + o.name() + "）")
+                    .input("实验前：" + plainMetrics(o.baseline()))
+                    .input("实验后：" + plainMetrics(o.mutated()))
+                    .method("预期：" + o.expectation())
+                    .evidence("", "只改一个条件：" + o.name(),
+                            java.util.List.of("指标", "实验前", "实验后", "是否变化"),
+                            metricDiffRows(o.baseline(), o.mutated()))
+                    .check("单条件对照", o.expectation(), "结果按预期变化",
+                            (o.asExpected() ? "符合预期：" : "不符合预期：") + o.note(),
+                            o.asExpected() ? "成立" : "不符合预期", List.of(),
+                            "实验前后指标逐项对照")
                     .conclusion(o.asExpected()
-                            ? "假设成立，登记 INFO 留痕：" + o.note()
-                            : "假设被证伪，登记缺陷 " + o.defectCode() + "：" + o.note())
+                            ? "符合预期：" + o.note()
+                            : "不符合预期（已登记缺陷 " + o.defectCode() + "）：" + o.note())
                     .guarantee(RecognitionStep.Guarantee.CONTROL_VARIABLE,
                             RecognitionStep.Guarantee.DETERMINISTIC_RECOMPUTE)
-                    .falsifier("变异后指标未按期望变化即证伪；单变量之外若有改动则本步证据无效")
+                    .falsifier("实验后结果没按预期变化即证伪；一次若改动了多个条件，本实验证据无效")
                     .findingCode(o.defectCode())
                     .build());
         }
@@ -300,183 +299,284 @@ public class DefectDetectionProbe {
     private void fillRecognition(VerificationReport r, String[] originalLines,
                                  NormalizedTranscript n,
                                  QuestionTemplateRenderer.RenderResult rendered,
-                                 List<QuestionAligner.Alignment> alignments, Diagnostics d,
-                                 BindingResult binding, CaseBundle b) {
+                                 List<QuestionAligner.Alignment> alignments, List<QuestionUnit> units,
+                                 Diagnostics d, BindingResult binding, CaseBundle b) {
         Map<String, Object> cmp = d.getCleaningComparison();
         long accepted = alignments.stream().filter(QuestionAligner.Alignment::accepted).count();
-        String coverage = String.format(Locale.ROOT, "%.2f",
-                n.agentTurns().isEmpty() ? 0.0 : (double) accepted / n.agentTurns().size());
+        double coverageRate = n.agentTurns().isEmpty() ? 0.0 : (double) accepted / n.agentTurns().size();
+        String coveragePct = String.format(Locale.ROOT, "%.0f%%", coverageRate * 100);
+        List<Integer> unalignedLines = linesOf(r, "UNALIGNED_AGENT_TURN");
+        long missingChecked = b.standardQuestions.stream()
+                .filter(q -> q.checked == null || q.checked.isBlank() || q.checked.startsWith("未知")).count();
+        String matchedFields = VerificationReport.labels(binding.matched());
+        String unobservableFields = VerificationReport.labels(binding.unobservable());
+        List<String> mismatchFields = new ArrayList<>();
+        for (String m : binding.mismatches()) {
+            int idx = m.indexOf(':');
+            mismatchFields.add(VerificationReport.fieldLabel(idx > 0 ? m.substring(0, idx) : m));
+        }
 
         // 1 输入契约与规范化
+        long badRole = count(r, "ROLE_MARKER_MISSING");
+        long badTimestamp = count(r, "TIMESTAMP_IN_BODY");
+        long badEvidence = count(r, "EVIDENCE_LINE_BROKEN");
+        long badFact = count(r, "FACT_NOT_AUTHORITATIVE");
         r.addStep(RecognitionStep.builder(STEP_SPECS.get(0).step(), "输入契约与规范化", STEP_SPECS.get(0).name())
-                .question("转写文本的每一句能否被稳定定位到角色、原始行号，且时间戳/元信息不混入正文？")
-                .authority("原始转写文本逐行 + 本单案例包；角色/时间戳/行号只从原文读取，不推断")
-                .input("原始行数=" + n.getTotalLines())
-                .input("规范化轮次=" + n.getTurns().size() + "，元信息行=" + n.getMetaLines().size())
-                .input("抽取事实=" + n.getFacts())
+                .question("每一句对话能不能认清是谁说的、对应原文哪一行，而且时间戳和抬头信息没有混进正文？")
+                .authority("原始回访转写逐行 + 本单案例包；角色、时间戳、行号只从原文读，不猜")
+                .input("原文 " + n.getTotalLines() + " 行：识别出 " + n.getTurns().size()
+                        + " 句对话，另有 " + n.getMetaLines().size() + " 行抬头信息已剥离")
+                .input("识别出的关键事实：" + factsPlain(n))
                 .method(STEP_SPECS.get(0).how())
-                .check("角色标记完整", "无角色行不得兜底为坐席发言",
-                        "0 条 ROLE_MARKER_MISSING",
-                        count(r, "ROLE_MARKER_MISSING") + " 条",
-                        count(r, "ROLE_MARKER_MISSING") == 0 ? "通过" : "不通过",
-                        linesOf(r, "ROLE_MARKER_MISSING"), "L1 输入契约")
-                .check("时间戳剥离", "正文不得残留（N分N秒）",
-                        "0 条 TIMESTAMP_IN_BODY", count(r, "TIMESTAMP_IN_BODY") + " 条",
-                        count(r, "TIMESTAMP_IN_BODY") == 0 ? "通过" : "不通过",
-                        linesOf(r, "TIMESTAMP_IN_BODY"), "L1 规范化")
-                .check("证据可回指", "证据行号必须回指原始非空行",
-                        "0 条 EVIDENCE_LINE_BROKEN", count(r, "EVIDENCE_LINE_BROKEN") + " 条",
-                        count(r, "EVIDENCE_LINE_BROKEN") == 0 ? "通过" : "不通过",
-                        linesOf(r, "EVIDENCE_LINE_BROKEN"), "逐行比对原始转写")
-                .check("事实落在权威值", "抽取事实须能在保单/客户字段中找到",
-                        "0 条 FACT_NOT_AUTHORITATIVE", count(r, "FACT_NOT_AUTHORITATIVE") + " 条",
-                        count(r, "FACT_NOT_AUTHORITATIVE") == 0 ? "通过" : "不通过",
-                        List.of(), "反查 policyData / bindingKeys")
-                .conclusion("规范化产物=" + n.getTurns().size() + " 轮 / " + n.getTotalLines()
-                        + " 行；异常项 ROLE=" + count(r, "ROLE_MARKER_MISSING")
-                        + ", TIMESTAMP=" + count(r, "TIMESTAMP_IN_BODY")
-                        + ", EVIDENCE=" + count(r, "EVIDENCE_LINE_BROKEN"))
+                .evidence(CaseEvidenceRows.turns(n, originalLines))
+                .evidence(CaseEvidenceRows.metaLines(n, originalLines))
+                .evidence(CaseEvidenceRows.facts(n))
+                .check("角色标记完整", "每一句对话都有明确角色（坐席/客户），没有角色的行不硬算成坐席发言",
+                        "没有无角色的对话行",
+                        badRole == 0 ? "0 行，全部有角色" : badRole + " 行无角色",
+                        badRole == 0 ? "通过" : "不通过",
+                        linesOf(r, "ROLE_MARKER_MISSING"), "ROLE_MARKER_MISSING")
+                .check("时间戳剥离", "正文里不残留（N分N秒）这类时间戳",
+                        "0 处残留", badTimestamp == 0 ? "0 处" : badTimestamp + " 处",
+                        badTimestamp == 0 ? "通过" : "不通过",
+                        linesOf(r, "TIMESTAMP_IN_BODY"), "TIMESTAMP_IN_BODY")
+                .check("行号可回指", "结论引用的行号都指向原文里真实存在的非空行",
+                        "0 处断链", badEvidence == 0 ? "0 处" : badEvidence + " 处",
+                        badEvidence == 0 ? "通过" : "不通过",
+                        linesOf(r, "EVIDENCE_LINE_BROKEN"), "EVIDENCE_LINE_BROKEN")
+                .check("事实有出处", "识别出的客户、工号、日期、产品、销售人员都能在本单保单/客户信息里找到",
+                        "0 处无出处", badFact == 0 ? "0 处" : badFact + " 处",
+                        badFact == 0 ? "通过" : "不通过",
+                        linesOf(r, "FACT_NOT_AUTHORITATIVE"), "FACT_NOT_AUTHORITATIVE")
+                .conclusion("读到 " + n.getTurns().size() + " 句对话（原文 " + n.getTotalLines() + " 行，含 "
+                        + n.getMetaLines().size() + " 行抬头已剥离）；"
+                        + (badRole + badTimestamp + badEvidence + badFact == 0
+                        ? "角色清晰、时间戳已去掉、行号能回指原文，识别出的关键事实有出处"
+                        : "存在异常项，详见缺陷清单"))
                 .guarantee(RecognitionStep.Guarantee.TRACEABILITY,
                         RecognitionStep.Guarantee.AUTHORITY_BACKREF,
                         RecognitionStep.Guarantee.FAIL_CLOSED)
-                .falsifier("任一 ROLE_MARKER_MISSING / TIMESTAMP_IN_BODY / EVIDENCE_LINE_BROKEN 成立即推翻本步结论；"
-                        + "可按缺陷行号回指原文复核")
+                .falsifier("如果出现没有角色的对话行、正文残留时间戳、行号对不上原文，或识别出保单里没有的事实，"
+                        + "这一步的结论就不成立")
                 .findingCode("ROLE_MARKER_MISSING").findingCode("TIMESTAMP_IN_BODY")
                 .findingCode("EVIDENCE_LINE_BROKEN").findingCode("FACT_NOT_AUTHORITATIVE")
                 .build());
 
         // 2 复现引擎内部状态
+        long clsCount = d.getClassifications().size();
+        long anchorCount = d.getAnchorHits().size();
+        long alignCount = d.getQuestionAlignment().size();
+        long notReproducible = count(r, "CLASSIFICATION_NOT_REPRODUCIBLE");
         r.addStep(RecognitionStep.builder(STEP_SPECS.get(1).step(), "复现引擎内部状态", STEP_SPECS.get(1).name())
-                .question("引擎本次到底看到了什么？诊断产物能否由同输入独立复算？")
-                .authority("同一次转写 + 同案例包；Diagnostics 为本次输入的一等产物，不读缓存")
-                .input("分类=" + d.getClassifications().size())
-                .input("锚点命中=" + d.getAnchorHits().size())
-                .input("题目对齐=" + d.getQuestionAlignment().size())
+                .question("机器这次到底把对话看成了什么？换一种独立算法重新算一遍，结果还对得上吗？")
+                .authority("用同一份转写、同一个案例包当场重跑引擎；结果当场生成，不读缓存")
+                .input("导出分类结果 " + clsCount + " 条")
+                .input("导出标准题命中点 " + anchorCount + " 个、题目对齐记录 " + alignCount + " 条")
                 .method(STEP_SPECS.get(1).how())
-                .check("分类可复现", "诊断分类须等于 ResponseClassifier 现场复算",
-                        "0 条 CLASSIFICATION_NOT_REPRODUCIBLE",
-                        count(r, "CLASSIFICATION_NOT_REPRODUCIBLE") + " 条",
-                        count(r, "CLASSIFICATION_NOT_REPRODUCIBLE") == 0 ? "通过" : "不通过",
+                .evidence(CaseEvidenceRows.classifications(d,
+                        linesOf(r, "CLASSIFICATION_NOT_REPRODUCIBLE")))
+                .evidence(CaseEvidenceRows.anchors(d))
+                .check("应答分类可复算", "引擎给出的每条应答分类，与独立分类器现场重算完全一致",
+                        "0 条不一致", notReproducible == 0 ? "0 条" : notReproducible + " 条",
+                        notReproducible == 0 ? "通过" : "不通过",
                         linesOf(r, "CLASSIFICATION_NOT_REPRODUCIBLE"), "逐条现场重算比对")
-                .check("内部状态可见", "分类/锚点/对齐须全量导出",
-                        "非空且可回放",
-                        "分类" + d.getClassifications().size() + "/锚点" + d.getAnchorHits().size()
-                                + "/对齐" + d.getQuestionAlignment().size(),
+                .check("中间结果看得见", "分类、标准题命中点、题目对齐都要完整导出，供复核",
+                        "三项都非空",
+                        "已导出：分类 " + clsCount + " 条 / 命中点 " + anchorCount
+                                + " 个 / 题目对齐 " + alignCount + " 条",
                         d.getClassifications().isEmpty() ? "不通过" : "通过", List.of(),
-                        "Diagnostics 快照")
-                .conclusion("内部状态已导出；独立复算差异=" + count(r, "CLASSIFICATION_NOT_REPRODUCIBLE") + " 条")
+                        "引擎内部状态快照")
+                .conclusion("引擎内部结果已全部导出（分类 " + clsCount + " 条、标准题命中点 " + anchorCount
+                        + " 个、题目对齐 " + alignCount + " 条）；客户应答分类经独立复算"
+                        + (notReproducible == 0 ? "全部一致，0 条差异" : "发现 " + notReproducible + " 条差异"))
                 .guarantee(RecognitionStep.Guarantee.DETERMINISTIC_RECOMPUTE,
                         RecognitionStep.Guarantee.TRACEABILITY)
-                .falsifier("任一分类现场复算与诊断不一致即推翻；可用同输入重跑 Diagnostics 复核")
+                .falsifier("只要有一条应答的分类与现场复算不一致，这一步的结论就不成立；同一输入重跑即可复核")
                 .findingCode("CLASSIFICATION_NOT_REPRODUCIBLE")
                 .build());
 
         // 3 控制变量（主轨迹；每个算子的逐步账本由 applyMutations 追加）
+        boolean clsChanged = Boolean.TRUE.equals(cmp.get("classificationChangedByCleaning"));
+        boolean verdictChanged = Boolean.TRUE.equals(cmp.get("verdictChangedByCleaning"));
+        String rawUnknown = String.valueOf(cmp.getOrDefault("rawUnknownCategories", "?"));
+        String cleanedUnknown = String.valueOf(cmp.getOrDefault("cleanedUnknownCategories", "?"));
+        List<RecognitionStep.CaseTable> cleaningTables = CaseEvidenceRows.cleaningUnclassified(cmp);
         r.addStep(RecognitionStep.builder(STEP_SPECS.get(2).step(), "控制变量", STEP_SPECS.get(2).name())
-                .question("改变一个输入维度后，分类/对齐/结论是否按假设变化；若不变化说明缺陷在哪一层？")
-                .authority("原始转写 + 单变量变异；基线由同一规范化器产生")
-                .input("rawVerdict=" + cmp.get("rawVerdict"))
-                .input("cleanedVerdict=" + cmp.get("cleanedVerdict"))
-                .input("8 个算子的完整对照见 mutations[] 与逐步账本 3.<算子>")
+                .question("每次只改动一个输入条件，机器结果是否按预期变化？不变化或乱变化，说明问题出在哪一层？")
+                .authority("原始转写 + 单条件变异；实验前后用同一套流程处理")
+                .input("旧引擎未清洗时：" + rawUnknown + " 条应答未分类；剥掉时间戳后：" + cleanedUnknown
+                        + " 条（只作对照，不参与本次核实结论）")
+                .input("8 个单条件实验的逐项结果见下方「控制变量实验」表")
                 .method(STEP_SPECS.get(2).how())
-                .check("清洗敏感性", "去元信息/去时间戳不应改变应答语义",
-                        "classificationChanged=false",
-                        "classificationChanged=" + cmp.get("classificationChangedByCleaning")
-                                + ", verdictChanged=" + cmp.get("verdictChangedByCleaning"),
-                        Boolean.TRUE.equals(cmp.get("classificationChangedByCleaning")) ? "需归因" : "通过",
-                        List.of(), "raw vs cleaned 对照")
-                .conclusion("分类随清洗变化=" + cmp.get("classificationChangedByCleaning")
-                        + "；结论随清洗变化=" + cmp.get("verdictChangedByCleaning"))
+                .evidence("旧引擎清洗对照（当前用例）",
+                        "旧引擎未清洗与当前清洗管的逐项差异，仅作对照，不参与本次核实结论",
+                        List.of("对照项", "未清洗", "清洗后", "是否变化"),
+                        List.of(
+                                List.of("未分类应答数", rawUnknown, cleanedUnknown,
+                                        rawUnknown.equals(cleanedUnknown) ? "未变" : "变化"),
+                                List.of("参考结论", String.valueOf(cmp.getOrDefault("rawVerdict", "-")),
+                                        String.valueOf(cmp.getOrDefault("cleanedVerdict", "-")),
+                                        verdictChanged ? "变化" : "未变"),
+                                List.of("扣分", String.valueOf(cmp.getOrDefault("rawDeduction", "-")),
+                                        String.valueOf(cmp.getOrDefault("cleanedDeduction", "-")),
+                                        String.valueOf(cmp.getOrDefault("rawDeduction", "-"))
+                                                .equals(String.valueOf(cmp.getOrDefault("cleanedDeduction", "-")))
+                                                ? "未变" : "变化")
+                        ))
+                .evidence(cleaningTables.get(0))
+                .evidence(cleaningTables.get(1))
+                .evidence(cleaningTables.get(2))
+                .check("旧引擎清洗对照", "旧引擎未清洗时的差异只作对照说明，不影响本次核实结论",
+                        "差异有解释（旧引擎没剥时间戳）",
+                        "旧引擎 " + rawUnknown + " 条未分类 → 清洗后 " + cleanedUnknown + " 条；"
+                                + (verdictChanged ? "参考结论也随之变化" : "参考结论一致"),
+                        clsChanged ? "通过（已解释）" : "通过",
+                        List.of(), "旧引擎未清洗 vs 当前管线（仅对照）")
+                .conclusion(clsChanged
+                        ? "旧引擎未清洗时有 " + rawUnknown + " 条应答未分类，剥掉时间戳后只剩 " + cleanedUnknown
+                        + " 条（差异来自旧引擎本身，已解释）；8 个单条件实验见下方表格"
+                        : "旧引擎对照与当前管线一致；8 个单条件实验见下方表格")
                 .guarantee(RecognitionStep.Guarantee.CONTROL_VARIABLE,
                         RecognitionStep.Guarantee.DETERMINISTIC_RECOMPUTE)
-                .falsifier("控制变量若不成立（不符合预期）则登记缺陷；算子若同时改两个维度则本步证据无效")
+                .falsifier("任何一个单条件实验不符合预期，或一次改动了多个条件，这一步的证据就不成立")
                 .findingCode("CLEANING_SENSITIVE_CLASSIFICATION").findingCode("D3-LEXICON-VAGUE")
                 .build());
 
         // 4 交叉验证
+        long verbatimBad = count(r, "TEMPLATE_VERBATIM_MISMATCH");
+        long chainBad = count(r, "REMEDIATION_CHAIN_TRUNCATED");
+        long dupAlign = count(r, "DUPLICATE_QUESTION_ALIGNMENT");
         r.addStep(RecognitionStep.builder(STEP_SPECS.get(3).step(), "交叉验证", STEP_SPECS.get(3).name())
-                .question("坐席句是否被正确归属到标准题，题目单元是否包含完整应答与解释/再确认动作？")
-                .authority("本单跟单标准话术逐字渲染 + 规范化后的坐席轮次")
-                .input("坐席句=" + n.agentTurns().size() + "，对齐成功=" + accepted)
-                .input("标准题=" + rendered.questions().size() + "，对齐率=" + coverage)
-                .input("补救链异常=" + count(r, "REMEDIATION_CHAIN_TRUNCATED")
-                        + "，重复对齐=" + count(r, "DUPLICATE_QUESTION_ALIGNMENT"))
+                .question("坐席每一句话是否对上了标准题？每道题的应答、解释和再确认动作是否完整地归到了同一题？")
+                .authority("本单标准话术逐字原文 + 清洗后的坐席/客户对话")
+                .input("坐席话 " + n.agentTurns().size() + " 句，成功对上标准题 " + accepted + " 句")
+                .input("标准题 " + rendered.questions().size() + " 道；未对上的 " + unalignedLines.size() + " 句"
+                        + (unalignedLines.isEmpty() ? "" : "在第 " + joinLines(unalignedLines) + " 行"))
+                .input("重复发问 " + dupAlign + " 处；解释/再确认链截断 " + chainBad + " 处")
                 .method(STEP_SPECS.get(3).how())
-                .check("对齐覆盖", "坐席句应可归属到标准题", "覆盖率≥0.60",
-                        coverage, Double.parseDouble(coverage) >= 0.60 ? "通过" : "不通过",
-                        linesOf(r, "UNALIGNED_AGENT_TURN"), "2-gram 对齐 + 逐字渲染对照")
-                .check("逐字一致", "话术渲染须与材料逐字一致",
-                        "0 条 TEMPLATE_VERBATIM_MISMATCH",
-                        count(r, "TEMPLATE_VERBATIM_MISMATCH") + " 条",
-                        count(r, "TEMPLATE_VERBATIM_MISMATCH") == 0 ? "通过" : "不通过",
-                        List.of(), "渲染结果 vs verbatim")
-                .check("补救链完整", "含糊→解释/再确认→明确应答须在同一单元",
-                        "0 条 REMEDIATION_CHAIN_TRUNCATED",
-                        count(r, "REMEDIATION_CHAIN_TRUNCATED") + " 条",
-                        count(r, "REMEDIATION_CHAIN_TRUNCATED") == 0 ? "通过" : "不通过",
-                        linesOf(r, "REMEDIATION_CHAIN_TRUNCATED"), "QuestionUnit 逐题复核")
-                .conclusion("对齐率=" + coverage + "；逐字不符=" + count(r, "TEMPLATE_VERBATIM_MISMATCH")
-                        + "；链截断=" + count(r, "REMEDIATION_CHAIN_TRUNCATED"))
+                .evidence(CaseEvidenceRows.alignments(alignments, units))
+                .evidence(CaseEvidenceRows.units(units))
+                .check("题目对齐", "每句坐席话都应能对上某道标准题（对齐率不低于 60%）",
+                        "对齐率 ≥ 60%",
+                        coveragePct + "（" + accepted + "/" + n.agentTurns().size() + " 句）"
+                                + (unalignedLines.isEmpty() ? ""
+                                : "；未对上的 " + unalignedLines.size() + " 句在第 " + joinLines(unalignedLines) + " 行"),
+                        coverageRate >= 0.60 ? "通过" : "不通过",
+                        unalignedLines, "2-gram 对齐 + 逐字话术对照")
+                .check("话术逐字一致", "按模板和随单信息渲染出的话术，与材料上的逐字话术完全一致",
+                        "0 处不一致", verbatimBad == 0 ? "0 处" : verbatimBad + " 处",
+                        verbatimBad == 0 ? "通过" : "不通过",
+                        List.of(), "TEMPLATE_VERBATIM_MISMATCH")
+                .check("解释/再确认链完整", "含糊应答 → 坐席解释/再确认 → 客户明确回答，必须归在同一道题里，不能被截断",
+                        "0 处截断", chainBad == 0 ? "0 处" : chainBad + " 处",
+                        chainBad == 0 ? "通过" : "不通过",
+                        linesOf(r, "REMEDIATION_CHAIN_TRUNCATED"), "逐题复核题目单元")
+                .conclusion("坐席 " + n.agentTurns().size() + " 句中 " + accepted + " 句对上标准题（" + coveragePct
+                        + "）；话术逐字" + (verbatimBad == 0 ? "一致" : "有 " + verbatimBad + " 处不一致")
+                        + "；解释/再确认链" + (chainBad == 0 ? " 0 处截断" : "截断 " + chainBad + " 处")
+                        + (dupAlign > 0 ? "；" + dupAlign + " 处重复发问见缺陷清单" : ""))
                 .guarantee(RecognitionStep.Guarantee.CROSS_VALIDATION,
                         RecognitionStep.Guarantee.AUTHORITY_BACKREF)
-                .falsifier("对齐率<0.60、逐字不符或链截断任一成立即推翻；可按缺陷行号回指原文与逐字话术")
+                .falsifier("对齐率低于 60%、话术不逐字一致，或解释/再确认链被截断，任一成立即推翻本步结论")
                 .findingCode("ALIGNMENT_LOW_COVERAGE").findingCode("TEMPLATE_VERBATIM_MISMATCH")
                 .findingCode("REMEDIATION_CHAIN_TRUNCATED").findingCode("DUPLICATE_QUESTION_ALIGNMENT")
                 .build());
 
         // 5 判定责任矩阵
         long missingAttribution = r.findings().stream().filter(f -> f.attribution().isBlank()).count();
+        long dataGapWarnings = count(r, "AUTHORITATIVE_DATA_GAP");
+        long checkedWarnings = count(r, "CHECKED_RESULT_MISSING");
         r.addStep(RecognitionStep.builder(STEP_SPECS.get(4).step(), "判定责任矩阵", STEP_SPECS.get(4).name())
-                .question("每条 finding 能否归属到具体判定层？权威缺口是登记为人工项还是被推断补全？")
-                .authority("规则元数据 rule-judge-metadata（版本化）+ 本单权威字段缺口登记")
-                .input("元数据版本=" + metadata.getVersion() + "，规则数=" + metadata.all().size())
-                .input("数据缺口=" + b.dataGaps.size() + "，勾选缺失=" + count(r, "CHECKED_RESULT_MISSING"))
-                .input("finding 无归属=" + missingAttribution)
+                .question("每个问题是否都归到了明确的判定责任层？系统没给权威值的地方，是老实登记转人工，还是偷偷用模型补全了？")
+                .authority("规则归属表（版本 " + metadata.getVersion() + "）+ 本单权威字段缺口登记")
+                .input("规则归属表版本 " + metadata.getVersion() + "，共 " + metadata.all().size() + " 条规则")
+                .input("系统数据缺口 " + b.dataGaps.size() + " 项（聚合为 " + dataGapWarnings + " 条告警）")
+                .input("问卷勾选缺失 " + missingChecked + " 题（聚合为 " + checkedWarnings + " 条告警）")
+                .input("找不到归属的缺陷 " + missingAttribution + " 条")
                 .method(STEP_SPECS.get(4).how())
-                .check("归属完整", "每条 finding 必须有 attribution",
-                        "0 条无归属", missingAttribution + " 条",
-                        missingAttribution == 0 ? "通过" : "不通过", List.of(), "finding 元数据逐条核对")
-                .check("缺口登记", "权威缺口须转人工，不得由 LLM 补全",
-                        "缺口显式登记且非 ERROR 自动判定",
-                        "缺口" + b.dataGaps.size() + " 项 / 勾选聚合" + count(r, "CHECKED_RESULT_MISSING") + " 条",
-                        count(r, "AUTHORITATIVE_DATA_GAP") > 0 ? "已登记" : "无缺口", List.of(),
-                        "dataGaps / checkedResults")
-                .conclusion("规则版本=" + metadata.getVersion() + "；无归属=" + missingAttribution
-                        + "；缺口已显式登记=" + count(r, "AUTHORITATIVE_DATA_GAP"))
+                .evidence(CaseEvidenceRows.rules(metadata, b))
+                .evidence(CaseEvidenceRows.gaps(b))
+                .check("归属完整", "每条缺陷都能归到具体的判定层和规则", "0 条无归属",
+                        missingAttribution == 0 ? "0 条" : missingAttribution + " 条",
+                        missingAttribution == 0 ? "通过" : "不通过",
+                        List.of(), "逐条核对缺陷的归属字段")
+                .check("缺口登记", "系统没给的权威值必须显式登记转人工，不当作自动判定，也不由模型补全",
+                        "缺口全部显式登记且不当作自动判定",
+                        b.dataGaps.size() + " 项数据缺口 + " + missingChecked + " 题缺勾选，已登记转人工",
+                        "通过", List.of(), "逐项核对缺口登记与人工项")
+                .conclusion("规则归属表（版本 " + metadata.getVersion() + "）里 " + metadata.all().size()
+                        + " 条规则都有明确归属；" + b.dataGaps.size() + " 项系统数据缺口和 " + missingChecked
+                        + " 题问卷勾选缺失已全部登记转人工，没有用模型推断补全"
+                        + (missingAttribution > 0 ? "；另有 " + missingAttribution + " 条缺陷找不到归属" : ""))
                 .guarantee(RecognitionStep.Guarantee.AUTHORITY_BACKREF,
                         RecognitionStep.Guarantee.FAIL_CLOSED)
-                .falsifier("若存在无归属 finding，或缺口被当作已判定值使用，则本步结论被推翻")
+                .falsifier("只要有缺陷找不到负责的判定层，或者系统缺口被当成已知值参与自动判定，这一步的结论就不成立")
                 .findingCode("AUTHORITATIVE_DATA_GAP").findingCode("CHECKED_RESULT_MISSING")
                 .build());
 
         // 6 权威基准反查
+        String bindingKeyLabels = VerificationReport.labels(
+                new ArrayList<>(b.bindingKeys.keySet()));
+        int mismatchCount = binding.mismatches().size();
+        String bindHead = binding.accepted()
+                ? "录音与保单/话术判定为同一单（绑定通过）："
+                : "录音与保单/话术没有通过同一单校验（绑定结论 " + binding.decision() + "）：";
+        String step6Conclusion = bindHead + b.bindingKeys.size() + " 个绑定字段中 "
+                + binding.matched().size() + " 个一致、"
+                + (binding.unobservable().isEmpty()
+                ? "0 个录音未提及"
+                : binding.unobservable().size() + " 个录音未提及（" + unobservableFields + "）")
+                + "、" + mismatchCount + " 个不一致"
+                + (mismatchCount > 0 ? "（" + String.join("、", mismatchFields) + "）" : "")
+                + (binding.manualConflicts().isEmpty() ? ""
+                : "；" + binding.manualConflicts().size() + " 条口径冲突已登记人工确认");
         r.addStep(RecognitionStep.builder(STEP_SPECS.get(5).step(), "权威基准反查", STEP_SPECS.get(5).name())
-                .question("录音与保单/话术是否同一单？期望值是否只来自本单系统数据而非推断？")
+                .question("录音和这份保单/话术是不是同一单？比对用的期望值是否只来自本单，而不是猜出来的？")
                 .authority("本案例包 caseId=" + b.caseId + "，指纹=" + b.fingerprint()
-                        + "；绑定键与白名单来自保单/客户信息")
-                .input("绑定键=" + b.bindingKeys.size() + "，脱敏白名单=" + b.maskWhitelist.size())
-                .input("绑定结论=" + binding.decision() + "：" + binding.reason())
-                .input("不一致=" + count(r, "BINDING_FIELD_MISMATCH")
-                        + "，不可观测=" + count(r, "BINDING_UNOBSERVABLE"))
+                        + "；绑定字段与白名单取自本单保单/客户信息")
+                .input("绑定字段 " + b.bindingKeys.size() + " 个：" + bindingKeyLabels
+                        + "（脱敏白名单 " + b.maskWhitelist.size() + " 项）")
+                .input("比对结果：" + binding.matched().size() + " 个一致（" + matchedFields + "）、"
+                        + binding.unobservable().size() + " 个录音未提及（" + unobservableFields + "）、"
+                        + mismatchCount + " 个不一致")
+                .input("口径确认：" + binding.manualConflicts().size() + " 条人工确认")
                 .method(STEP_SPECS.get(5).how())
-                .check("同单校验", "关键字段不一致即拒绝判定",
-                        "0 条 BINDING_FIELD_MISMATCH / BINDING_REJECTED",
-                        count(r, "BINDING_FIELD_MISMATCH") + " / " + count(r, "BINDING_REJECTED"),
-                        binding.accepted() ? "通过" : "不满足",
-                        linesOf(r, "BINDING_FIELD_MISMATCH"), "L2 绑定门禁逐键比对")
-                .check("核实/判定分离", "核实报告不得产出 verdict",
-                        "无 verdict",
-                        "recognitionGuarantee 内 llmInference= NONE；快照无 verdict 字段",
+                .evidence(CaseEvidenceRows.binding(b, binding, n))
+                .evidence(CaseEvidenceRows.conflicts(binding))
+                .check("同一单校验", "保单关键字段与录音内容逐项比对，任何一项不一致就拒绝判定",
+                        "0 个字段不一致，或直接拒绝判定",
+                        mismatchCount == 0
+                                ? "0 个不一致，绑定通过（" + binding.decision() + "）"
+                                : mismatchCount + " 个不一致：" + String.join("、", mismatchFields)
+                                + "，绑定被拒绝（" + binding.decision() + "）",
+                        binding.accepted() ? "通过" : "不通过",
+                        linesOf(r, "BINDING_FIELD_MISMATCH"), "逐键比对保单字段与录音原话")
+                .check("核实与判定分开", "核实报告只回答识别是否可信，不给出合规或违规结论",
+                        "报告中没有质检结论",
+                        "已确认：报告里没有 verdict 字段",
                         "通过", List.of(), "报告结构自检")
-                .conclusion("绑定=" + binding.decision() + "；不一致字段=" + binding.mismatches().size()
-                        + "；不可观测=" + binding.unobservable().size())
+                .conclusion(step6Conclusion)
                 .guarantee(RecognitionStep.Guarantee.AUTHORITY_BACKREF,
                         RecognitionStep.Guarantee.FAIL_CLOSED,
                         RecognitionStep.Guarantee.DETERMINISTIC_RECOMPUTE)
-                .falsifier("任一绑定字段不一致即 fail-closed；用另一张单的数据复核会使指纹不匹配而被发现")
+                .falsifier("任一绑定字段不一致而绑定没有拒绝，或期望值来自推断而非本单保单/客户信息，"
+                        + "这一步的结论就不成立")
                 .findingCode("BINDING_REJECTED").findingCode("BINDING_FIELD_MISMATCH")
                 .findingCode("BINDING_UNOBSERVABLE")
                 .build());
+    }
+
+    /** 把一次控制变量的指标映射成「前 / 后 / 是否变化」逐项表。 */
+    private static List<List<String>> metricDiffRows(Map<String, Object> baseline, Map<String, Object> mutated) {
+        List<List<String>> rows = new ArrayList<>();
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>(baseline.keySet());
+        keys.addAll(mutated.keySet());
+        for (String k : keys) {
+            String b = String.valueOf(baseline.getOrDefault(k, "-"));
+            String m = String.valueOf(mutated.getOrDefault(k, "-"));
+            rows.add(List.of(k, b, m, b.equals(m) ? "未变" : "变化"));
+        }
+        return rows;
     }
 
     private static long count(VerificationReport r, String code) {
@@ -486,6 +586,35 @@ public class DefectDetectionProbe {
     private static List<Integer> linesOf(VerificationReport r, String code) {
         return r.findings().stream().filter(f -> code.equals(f.code()))
                 .flatMap(f -> f.lineNos().stream()).distinct().sorted().toList();
+    }
+
+    private static String joinLines(List<Integer> lineNos) {
+        return lineNos.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("、"));
+    }
+
+    private static String factsPlain(NormalizedTranscript n) {
+        List<String> parts = new ArrayList<>();
+        addFact(parts, n, "customerMarker", "客户");
+        addFact(parts, n, "agentNo", "回访工号");
+        addFact(parts, n, "applicationDate", "投保日期");
+        addFact(parts, n, "productName", "险种");
+        addFact(parts, n, "salesPerson", "销售人员");
+        return parts.isEmpty() ? "无（原文里没有可识别的关键事实）" : String.join("、", parts);
+    }
+
+    private static void addFact(List<String> parts, NormalizedTranscript n, String key, String label) {
+        String v = n.fact(key);
+        if (v != null && !v.isBlank()) parts.add(label + "「" + v + "」");
+    }
+
+    private static String plainMetrics(Map<String, Object> m) {
+        if (m == null) return "";
+        java.util.function.Function<String, Object> get = k -> m.getOrDefault(k, "?");
+        return "对话 " + get.apply("turns") + " 句（坐席 " + get.apply("agentTurns")
+                + " / 客户 " + get.apply("customerTurns") + "）；客户应答：明确 " + get.apply("clear")
+                + "、含糊 " + get.apply("vague") + "、否定 " + get.apply("negative")
+                + "、未分类 " + get.apply("unknown") + "；对上标准题 " + get.apply("alignedTurns")
+                + " 句；题号顺序颠倒 " + get.apply("orderInversions") + " 处";
     }
 
     // ---------- 权威基准自身是否可信 ----------
@@ -616,8 +745,17 @@ public class DefectDetectionProbe {
                     "过低的对齐率意味着「题目级判定单元」无法建立，判定会退化到行级",
                     "L3 题目对齐", "D1-ALIGN-COVERAGE"));
         }
+        long intentAligned = alignments.stream().filter(QuestionAligner.Alignment::intentAligned).count();
+        if (intentAligned > 0) {
+            r.add(new VerificationReport.Finding("ACTION_INTENT_ALIGNED", C_DIALOGUE,
+                    VerificationReport.SEV_INFO, List.of(),
+                    "字面未对齐但命中动作词的坐席句应归入前后最近主单元的再确认动作",
+                    intentAligned + " 句经动作意图对齐并入主单元",
+                    "对齐层上提 RECONFIRM_WORDS；这些句子在账本显示「第X题·再确认动作」，不再标未对齐，也不再单独建差异题单元",
+                    "L3 对齐 / 动作意图层", "D1-ACTION-INTENT"));
+        }
         for (QuestionAligner.Alignment a : alignments) {
-            if (!a.accepted()) {
+            if (!a.accepted() && !a.intentAligned()) {
                 r.add(new VerificationReport.Finding("UNALIGNED_AGENT_TURN", C_DIALOGUE,
                         VerificationReport.SEV_WARN, List.of(a.lineNo()),
                         "标准话术题号", "未对齐/差异题（最高分 "

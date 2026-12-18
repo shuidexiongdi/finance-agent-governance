@@ -65,8 +65,48 @@
 - 每个控制变量算子再追加一条 `3.<算子>` 步骤，把「单变量假设 → 期望 → 基线/变异实测 → 成立或证伪」留痕；
   因此账本步数通常为 `6 + 8 = 14`。
 - 汇总见 `report.recognitionGuarantee`：`steps / selfContainedSteps / allSelfContained / byGuarantee / byPhase / authorityInferenceByLlm`。
-- 页面「逐步自证账本」可逐条展开，看到六要素与核对点，缺陷行号可回指原文。
+- 每步快照带 `status`（`未通过` / `通过 · 有说明` / `通过`），由核对点结果直接推导，供人一眼分辨。
+- 页面「核实过程（6 步）」只展示 6 个主步骤；每个算子明细折进控制变量表（符合预期一行，不符合才展开基线/变异指标）。
 - 纪律：账本只回答「引擎看到的是否正确」，不产出 verdict；任一步 `selfContained=false` 即视为识别过程未显式化。
+
+### 2.3 人话摘要（结论先行）
+
+`report.humanSummary`（随 `report.snapshot()` 输出，仍不含 verdict）把机器口径翻译成「先结论、再留意」：
+
+| 字段 | 含义 |
+|---|---|
+| `headline` | 一句话结论，且**强制限定适用范围**：识别完整且 0 阻断 →「6 步识别过程全部走通，机器识别过程可复核；…（仅评机器有没有看对，不代表这单合规或违规）」；有阻断 →「发现 N 项阻断级识别缺陷，机器识别暂不可采信，需先修复；（仅评识别过程，不代表这单合规或违规）」；未走完同理 |
+| `trust` / `trustScope` / `tone` | `trust`=`可采信`/`暂不可采信`；`trustScope` 明示「仅指机器对识别材料的判读过程，不含合规/违规结论」；`tone`=`ok`/`warn`/`no` |
+| `explain` | 「这份核实只说明机器有没有看对识别材料，不给出合规或违规结论；合规结论请走质检主接口。」 |
+| `blockingReasons[]` | **阻断原因置顶**：不可采信时首屏直接列出每条阻断缺陷的人话标题与说明，不再让人从「已人工确认口径」里翻找 |
+| `attention[]` | 需要人工留意的 WARN/ERROR/BLOCKER 类缺陷，按 code 聚合：`severity / code / title（中文标题）/ detail（人话说明，含行号与举例）/ lineNos`，按严重度排序 |
+| `confirmed[]` | 已人工确认的口径（`QUALITY_CONFLICT_MANUAL` / `BINDING_MANUAL_CONFLICT`），同一说明只展示一条 |
+| `stats` | `total / blocking / warn / info` |
+
+口径一致性约束（测试锁定）：
+
+- 步骤 6 的「N 个一致 / N 个录音未提及 / N 个不一致」一律取 `BindingResult` 实际数量与中文字段名（不数 finding 条数）；
+- 步骤 5 写实数「N 项系统数据缺口 / N 题问卷勾选缺失（聚合为 1 条告警）」，不把聚合告警条数当缺口数；
+- 步骤 3 的旧引擎清洗差异写「通过（已解释）」，不出现判定结论词（`MANUAL_REVIEW` 等）；
+- 核对点的「期望/实测/结果」用人话，原始缺陷码只保留在技术细节折叠区与 `evidence`/`findingCodes` 字段。
+- 未通过步骤的 `displayConclusion` 必须带原因：优先取本步关联缺陷的人话说明，无缺陷码时回退到未通过核对点的期望/实测。
+
+### 2.4 用例级明细（从统计回到当前用例）
+
+账本不能只给「32 轮 / 37 行」这类统计，必须能展开看到**当前这一单**逐项执行产物。
+`RecognitionStep.caseEvidence[]`（schema `recognition-step/1.0`）为每步携带一张或多张明细表：
+
+| 步骤 | 明细表（当前用例实测行数） |
+|---|---|
+| 1 输入契约 | 逐句解析（32 行：原文行/角色/时间戳/原文/规范化正文/识别事实）、未计入对话的行（3 行）、抽取事实（6 项） |
+| 2 引擎内部状态 | 应答分类逐条（16 条：原话/主类/组合类/处理/命中词/复算）、规则锚点命中逐处 |
+| 3 控制变量 | 旧引擎清洗对照、每个算子的「指标/实验前/实验后/是否变化」逐项表 |
+| 4 交叉验证 | 坐席话逐句对齐（16 句：命中题/相似度/是否采用）、题目级判定单元（13 题：客户应答逐条/解释再确认/勾选/证据行） |
+| 5 责任矩阵 | 规则判定责任（25 条：所需数据/本单数据状态/是否允许 LLM）、缺口逐项登记 |
+| 6 权威反查 | 绑定键逐键对照（6~10 个：字段/系统期望/录音观测/判定/脱敏白名单）、口径冲突逐条 |
+
+页面每步展开后先显示明细表（第一张默认展开，表格限高可滚动），行号可点击跳回①转写文本对应行。
+明细由 `CaseEvidenceRows` 只读投影生成，不新增判定；`VerificationProbeTest` 断言六步明细均非空、列数一致、行号可回指。
 
 ## 3. 缺陷分类与严重度
 
@@ -127,6 +167,7 @@ schemaVersion / usage / boundCase / report / mutations[] /
 defectGate / regressionPreview[] / evidenceLines{行号→原文}
 ```
 
+`report` 内新增 `humanSummary`（见 §2.3），页面最上方先展示「一句话结论 + 请人工留意 / 已人工确认」；
 `report.trace[]` 每行：`step / name / how / artifact / result / guarantee`；
 `GET /api/qc/verify/classes` 的 `steps` 返回同一份静态口径（step/name/how/guarantee）。
 

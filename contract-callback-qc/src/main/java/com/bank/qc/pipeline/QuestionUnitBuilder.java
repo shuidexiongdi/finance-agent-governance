@@ -18,9 +18,11 @@ import java.util.Map;
 @Component
 public class QuestionUnitBuilder {
 
-    /** 解释/再确认动作词表：L3 单元构建与缺陷识别探针共用，避免两处漂移。 */
-    public static final List<String> RECONFIRM_WORDS = List.of(
-            "再确认", "明确答复", "需要得到", "重新确认", "解释一下", "请问是", "没有听清", "稍后再解释");
+    /**
+     * 解释/再确认动作词表：已上提到对齐层 {@link QuestionAligner#RECONFIRM_WORDS}。
+     * 此处保留别名，供单元构建与缺陷识别探针共用，避免两处漂移。
+     */
+    public static final List<String> RECONFIRM_WORDS = QuestionAligner.RECONFIRM_WORDS;
 
     private final QuestionTemplateRenderer renderer;
     private final QuestionAligner aligner;
@@ -78,10 +80,21 @@ public class QuestionUnitBuilder {
             if (best != null) attachResponsesAndActions(unit, turns, best.lineNo(), anchorQuestion);
             units.add(unit);
         }
-        // 未对齐坐席句登记为追问/差异题，不强行归入标准题
+        // 已被主单元吸收为再确认/追问动作的坐席行，不再单独建差异题单元，
+        // 否则同一句坐席话及其客户应答会同时出现在主单元和差异题单元（如 L11/L12 双计）。
+        java.util.Set<Integer> absorbedAgentLines = new java.util.HashSet<>();
+        for (QuestionUnit u : units) {
+            for (QuestionUnit.Action ac : u.getActions()) {
+                absorbedAgentLines.add(ac.lineNo());
+            }
+        }
+        // 未对齐坐席句登记为追问/差异题，不强行归入标准题。
+        // 字面未对齐但已由对齐层动作意图归并的句子，不再单独建差异题单元。
         int diffNo = -1;
         for (QuestionAligner.Alignment a : alignments) {
             if (a.accepted()) continue;
+            if (a.intentAligned()) continue;
+            if (absorbedAgentLines.contains(a.lineNo())) continue;
             QuestionUnit diff = new QuestionUnit(diffNo--, "差异题/追问", "", "",
                     a.text(), a.lineNo(), a.score());
             diff.setDifferenceQuestion(true);

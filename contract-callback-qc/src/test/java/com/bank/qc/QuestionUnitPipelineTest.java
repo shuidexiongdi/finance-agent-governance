@@ -72,6 +72,39 @@ class QuestionUnitPipelineTest {
         assertTrue(units.stream().allMatch(u -> u.snapshot().containsKey("evidenceLines")));
     }
 
+    /** 第二层动作意图对齐：字面未对齐但命中动作词的坐席句归到最近主单元。 */
+    @Test
+    void actionIntentAlignmentAbsorbsReconfirmUtterances() throws Exception {
+        var n = normalizer.normalize(real());
+        var rendered = renderer.render(loader.get());
+        var alignments = aligner.align(n, rendered);
+
+        // L11「请问是几月21，没有听清。」字面 0.20 未对齐，但命中动作词，应归到最近主单元
+        var l11 = alignments.stream().filter(a -> a.lineNo() == 11).findFirst().orElseThrow();
+        assertFalse(l11.accepted(), "L11 字面仍未对齐（阈值不变）");
+        assertTrue(l11.intentAligned(), "L11 应命中动作意图对齐");
+        assertEquals("RECONFIRM", l11.intentType());
+        assertTrue(l11.intentQuestionNo() > 0, "L11 应归到最近的字面主单元题号");
+        assertTrue(l11.displayQuestionNo() > 0, "展示命中题应显示题号而非未对齐");
+
+        // 命中动作词的未对齐句均应带意图归属；无动作词的差异题（如结束语）仍保持未对齐
+        assertTrue(alignments.stream()
+                .filter(a -> !a.accepted() && QuestionAlignerHits(a.text()))
+                .allMatch(QuestionAligner.Alignment::intentAligned),
+                "命中动作词的未对齐句都应有意图归属");
+
+        // 差异题单元不再重复登记已被动作意图吸收的坐席行
+        Diagnostics d = new Diagnostics();
+        List<QuestionUnit> units = builder.build(n, d);
+        boolean l11Diff = units.stream().anyMatch(u -> u.isDifferenceQuestion()
+                && u.getAgentLineNo() == 11);
+        assertFalse(l11Diff, "L11 已并入主单元，不应再单独建差异题单元");
+    }
+
+    private boolean QuestionAlignerHits(String text) {
+        return QuestionAligner.RECONFIRM_WORDS.stream().anyMatch(text::contains);
+    }
+
     @Test
     void l4aGateIsDeterministicDeduplicatedAndDoesNotHurtCompliantSpeech() {
         String compliant = "坐席：您的相关信息已核对，一定符合保障需求。\n客户：好的。\n"

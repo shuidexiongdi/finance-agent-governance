@@ -97,6 +97,47 @@
                padding: 14px; border-radius: 6px; white-space: pre-wrap; word-break: break-all;
                max-height: 500px; overflow: auto; }
   .trace-link { color: var(--primary); cursor: pointer; font-family: var(--mono); font-size: 12px; }
+  /* 账本中的规则ID：悬停看含义，点击看完整口径 */
+  .rule-ref { color: var(--primary); cursor: help; border-bottom: 1px dashed var(--primary);
+              font-family: var(--mono); font-size: 12px; }
+  .rule-ref:hover { background: #dbeafe; border-radius: 3px; }
+  /* 账本「判定层」列 L4a/L4b/L4c/MANUAL：紫色虚线区分于规则ID */
+  .layer-ref { color: #7c3aed; cursor: help; border-bottom: 1px dashed #7c3aed;
+               font-family: var(--mono); font-size: 12px; }
+  .layer-ref:hover { background: #ede9fe; border-radius: 3px; }
+  /* 账本「登记去向」列里的题号：可点击跳到题目级判定单元 */
+  .unit-link { color: var(--primary); cursor: pointer; border-bottom: 1px dotted var(--primary); }
+  .unit-link:hover { background: #dbeafe; border-radius: 3px; }
+  tr.unit-flash { background: #fef3c7; transition: background 1.2s; }
+  /* 账本第5步：判定责任矩阵的白话引导 / 核对项徽章 / 缺口处置文案 */
+  .resp-guide { background: #f0fdf4; border:1px solid #bbf7d0; border-left:3px solid #16a34a;
+                border-radius:6px; padding:8px 11px; margin:8px 0; font-size:12px; line-height:1.75; color:#14532d; }
+  .resp-guide b { color:#166534; }
+  .resp-badges { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .resp-badge { display:inline-flex; align-items:center; gap:4px; background:#ecfdf5; color:#047857;
+                border:1px solid #a7f3d0; border-radius:12px; padding:2px 9px; font-size:11px; font-weight:600; }
+  .resp-badge.no { background:#fef2f2; color:#b91c1c; border-color:#fecaca; }
+  .gap-cell { color:#b45309; }
+  .gap-cell.ok { color:#15803d; }
+  .resp-note { display:inline-block; margin-left:6px; color:var(--muted); font-size:10px; font-weight:400; }
+  #ruleTip { position: fixed; z-index: 9999; max-width: 400px; background: #1f2329; color: #fff;
+             padding: 10px 13px; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.28);
+             font-size: 12px; line-height: 1.65; pointer-events: none; display: none; }
+  #ruleTip b { color: #93c5fd; }
+  #ruleModalMask { position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,.45);
+                   display: none; align-items: center; justify-content: center; }
+  #ruleModalMask.show { display: flex; }
+  #ruleModal { background: #fff; color: var(--text); border-radius: 12px; max-width: 660px;
+               width: calc(100% - 40px); max-height: 84vh; overflow: auto; padding: 22px 26px;
+               box-shadow: 0 12px 40px rgba(0,0,0,.3); }
+  #ruleModal h3 { margin: 0 0 10px; font-size: 16px; color: var(--text); padding-right: 70px; }
+  #ruleModal .rl { display: inline-block; font-family: var(--mono); background: #dbeafe;
+                   color: var(--primary); padding: 2px 9px; border-radius: 4px; margin-right: 8px; }
+  #ruleModal .close { float: right; }
+  #ruleModal dt { font-size: 12px; color: var(--muted); margin-top: 13px; font-weight: 600; }
+  #ruleModal dd { margin: 4px 0 0; font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+  #ruleModal .anchor-chip { display: inline-block; background: #f2f3f5; padding: 2px 9px;
+                            border-radius: 999px; margin: 3px 5px 0 0; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -305,26 +346,29 @@
         判定被门禁拒绝时仍产出核实报告；本卡片<strong>不包含 verdict</strong>，与质检结果并列但不混同。
       </p>
       <div class="meta" id="verifyMeta"></div>
+      <div id="verifyHumanSummary"></div>
       <div id="verifyGate"></div>
 
-      <h3>识别过程 6 步（如何识别 / 正确性保证）</h3>
-      <table><thead><tr><th style="width:46px">步</th><th style="width:140px">检查对象</th><th style="width:230px">如何识别</th><th>产物</th><th style="width:180px">结论</th><th style="width:260px">正确性保证</th></tr></thead>
-        <tbody id="verifyTraceBody"></tbody></table>
-
-      <h3>逐步自证账本（每步：识别问题 / 权威输入 / 核对点 / 结论 / 保证 / 可证伪）</h3>
+      <h3>核实过程（6 步）</h3>
       <p style="color:var(--muted);font-size:12px;margin:0 0 10px">
-        展开任一步可看到这一步<strong>在回答什么问题、拿什么当权威、逐项核对了什么、凭什么认为结论正确、什么情况会推翻它</strong>。
-        全部步骤自证齐全才记为「识别过程已显式化」。
+        展开任一步可看到这一步<strong>查什么、拿什么当准绳、逐项核对了什么、结论是什么</strong>；
+        输入快照、保证方式、什么情况算错等技术细节折叠在每步末尾。
       </p>
       <div id="verifyRecognition"></div>
+
+      <details style="margin:6px 0 14px">
+        <summary style="cursor:pointer;color:var(--muted);font-size:12px">技术细节：识别过程 6 步（含缺陷码 / 阈值 / 实现口径）</summary>
+        <table style="margin-top:8px"><thead><tr><th style="width:46px">步</th><th style="width:140px">检查对象</th><th style="width:230px">如何识别</th><th>产物</th><th style="width:180px">结论</th><th style="width:260px">正确性保证</th></tr></thead>
+          <tbody id="verifyTraceBody"></tbody></table>
+      </details>
+
+      <h3>控制变量实验（每次只改一个条件，看结果是否按预期变化）</h3>
+      <table><thead><tr><th style="width:200px">实验</th><th>预期</th><th style="width:110px">结果</th><th>说明</th></tr></thead>
+        <tbody id="verifyMutationBody"></tbody></table>
 
       <h3>缺陷清单</h3>
       <table><thead><tr><th style="width:80px">级别</th><th style="width:160px">缺陷类 / 码</th><th style="width:70px">行号</th><th>权威期望 / 引擎观测 / 说明 / 归属</th><th style="width:150px">回归用例</th></tr></thead>
         <tbody id="verifyFindingBody"></tbody></table>
-
-      <h3>控制变量实验（每次只改一个输入维度）</h3>
-      <table><thead><tr><th style="width:150px">算子</th><th>预期</th><th style="width:240px">基线 → 变异后</th><th style="width:90px">符合预期</th><th>说明</th></tr></thead>
-        <tbody id="verifyMutationBody"></tbody></table>
 
       <h3>回归用例（标签来自权威基准，非引擎输出）</h3>
       <div id="verifyRegression"></div>
@@ -606,6 +650,229 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+// 账本行号回指：跳到①回访转写文本的对应行并选中，便于逐行复核。
+function jumpToLine(lineNo) {
+  const box = $('adhocTranscript');
+  if (!box || !lineNo) return;
+  const lines = box.value.split('\n');
+  let start = 0;
+  for (let i = 1; i < lineNo && i <= lines.length; i++) start += lines[i - 1].length + 1;
+  const end = start + (lines[lineNo - 1] ? lines[lineNo - 1].length : 0);
+  box.focus();
+  box.setSelectionRange(start, end);
+  box.scrollTop = Math.max(0, (lineNo - 4) * 20);
+  if (window.toast) toast('已定位到转写文本第 ' + lineNo + ' 行');
+}
+
+// 账本「登记去向」列：点题号跳到同一步的“题目级判定单元”表对应行
+function jumpToUnit(unitNo) {
+  const host = $('verifyRecognition');
+  if (!host || !unitNo) return;
+  const tables = host.querySelectorAll('table');
+  let target = null;
+  for (const table of tables) {
+    const head = table.querySelector('thead');
+    if (!head || !/题号/.test(head.textContent)) continue;
+    const ths = [...head.querySelectorAll('th')].map(x => x.textContent.trim());
+    const noCol = ths.indexOf('题号');
+    if (noCol < 0) continue;
+    for (const row of table.querySelectorAll('tbody tr')) {
+      const cell = row.cells[noCol];
+      if (cell && cell.textContent.trim() === '第' + unitNo + '题') { target = row; break; }
+    }
+    if (target) break;
+  }
+  if (!target) { if (window.toast) toast('未找到第 ' + unitNo + ' 题判定单元'); return; }
+  let d = target.closest('details');
+  while (d) { d.open = true; d = d.parentElement ? d.parentElement.closest('details') : null; }
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  document.querySelectorAll('tr.unit-flash').forEach(x => x.classList.remove('unit-flash'));
+  target.classList.add('unit-flash');
+  setTimeout(() => target.classList.remove('unit-flash'), 1300);
+}
+
+// ===== 账本规则ID释义：悬停看摘要，点击看完整口径 =====
+let ruleCatalogCache = null;   // Rxx -> {id,item,directory,...}
+let ruleTipEl = null;
+let ruleModalEl = null;
+
+function ensureRuleUi() {
+  if (ruleModalEl) return;
+  ruleTipEl = document.createElement('div');
+  ruleTipEl.id = 'ruleTip';
+  document.body.appendChild(ruleTipEl);
+  const mask = document.createElement('div');
+  mask.id = 'ruleModalMask';
+  mask.addEventListener('click', e => { if (e.target === mask) closeRuleDetail(); });
+  mask.innerHTML = '<div id="ruleModal" role="dialog" aria-modal="true"></div>';
+  document.body.appendChild(mask);
+  ruleModalEl = mask;
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRuleDetail(); });
+}
+ensureRuleUi();
+
+// 只要单元格是形如 R01 的规则ID，就渲染成可交互元素；未知规则退化为纯文本。
+function renderRuleCellText(text) {
+  const s = String(text == null ? '' : text).trim();
+  const cat = ruleCatalogCache || {};
+  if (/^R\d{2,3}$/.test(s) && cat[s]) {
+    return `<span class="rule-ref" tabindex="0" data-rule="${esc(s)}" title="${esc(ruleBrief(s))}"
+             onmouseenter="showRuleTip(this)" onmouseleave="hideRuleTip()"
+             onfocus="showRuleTip(this)" onblur="hideRuleTip()"
+             onclick="showRuleDetail('${esc(s)}')">${esc(s)}</span>`;
+  }
+  return esc(s);
+}
+
+function ruleBrief(id) {
+  const r = (ruleCatalogCache || {})[id] || {};
+  const item = r.item || '';
+  return (r.directory ? '[' + r.directory + '] ' : '') + (item.length > 90 ? item.slice(0, 90) + '…' : item);
+}
+
+function showRuleTip(el) {
+  const id = el.getAttribute('data-rule');
+  const r = (ruleCatalogCache || {})[id];
+  if (!r || !ruleTipEl) return;
+  const anchors = (r.anchors || []).slice(0, 12).join('、');
+  ruleTipEl.innerHTML = `<b>${esc(r.id)} · ${esc(r.directory || '')}${r.rawNo ? '（原表' + esc(r.rawNo) + '）' : ''}</b><br>`
+    + `<div style="margin-top:3px">${esc(r.item || '')}</div>`
+    + (r.deduction ? `<div style="margin-top:3px;color:#fca5a5">扣分：${esc(r.deduction)}</div>` : '')
+    + (anchors ? `<div style="margin-top:3px;color:#9ca3af">命中锚点：${esc(anchors)}</div>` : '')
+    + `<div style="margin-top:5px;color:#93c5fd;font-size:11px">点击查看判定依据与问答案例</div>`;
+  ruleTipEl.style.display = 'block';
+  const box = el.getBoundingClientRect();
+  const tw = ruleTipEl.offsetWidth || 360;
+  let left = Math.min(window.innerWidth - tw - 12, Math.max(12, box.left));
+  let top = box.bottom + 8;
+  if (top + ruleTipEl.offsetHeight > window.innerHeight - 12) top = Math.max(12, box.top - ruleTipEl.offsetHeight - 8);
+  ruleTipEl.style.left = left + 'px';
+  ruleTipEl.style.top = top + 'px';
+}
+
+function hideRuleTip() { if (ruleTipEl) ruleTipEl.style.display = 'none'; }
+
+function showRuleDetail(id) {
+  hideRuleTip();
+  const r = (ruleCatalogCache || {})[id];
+  if (!r || !ruleModalEl) return;
+  const modal = ruleModalEl.querySelector('#ruleModal');
+  const anchors = (r.anchors || []).map(a => `<span class="anchor-chip">${esc(a)}</span>`).join('');
+  const field = (label, val) => val ? `<dt>${label}</dt><dd>${esc(val)}</dd>` : '';
+  modal.innerHTML = `<button type="button" class="close" onclick="closeRuleDetail()">✕ 关闭</button>`
+    + `<h3><span class="rl">${esc(r.id)}</span>${esc(r.directory || '')}${r.rawNo ? '（原表 ' + esc(r.rawNo) + '）' : ''}</h3>`
+    + `<div style="color:var(--muted);font-size:12px">规则ID释义 · 真实质检扣分规则目录；命中锚点仅表示提到相关话题，不代表违规。</div>`
+    + field('扣分项（判定标准）', r.item)
+    + field('扣分值', r.deduction)
+    + (anchors ? `<dt>机器命中锚点（话题定位，非违规结论）</dt><dd>${anchors}</dd>` : '')
+    + field('判定依据 / 备注', r.note)
+    + field('口径疑问', r.question)
+    + field('口径答复', r.answer)
+    + field('应答处理规则', r.responseRule);
+  ruleModalEl.classList.add('show');
+}
+
+function closeRuleDetail() {
+  if (ruleModalEl) ruleModalEl.classList.remove('show');
+  hideRuleTip();
+}
+
+// ===== 判定层 L4a/L4b/L4c/MANUAL 释义（复用规则释义 UI） =====
+// 内容来自工程权威定义：DIAGNOSIS_DRIVEN_REDESIGN.md §三层判定 与 VerdictEvidence 层常量。
+const layerCatalog = {
+  L4a: {
+    label: 'L4a 确定性门禁',
+    judge: '禁用话术、逐字话术比对、程度词等红线项的确定性判定',
+    basis: '渲染后的标准话术 + 题级序列 + 红线词表（规则 PRESENCE）',
+    llm: '禁止。红线权威，不可被语义层推翻',
+    rules: 'R04、R05、R09（题级约束后）、R10、R11、R22、R23、R24',
+    note: '命中即确定违规，证据带原始行号；不依赖系统数据或模型。'
+  },
+  L4b: {
+    label: 'L4b 系统数据核对',
+    judge: '证件/换证编码、保单类型、回执日、被保险人/代理人、险种、问卷勾选等需与系统比对的事实',
+    basis: 'CaseBundle（本单保单/客户信息）+ 标准话术',
+    llm: '禁止。有权威值即可确定，缺值转人工不猜测',
+    rules: 'R01、R06、R07、R08、R12、R13、R14、R15、R16、R25',
+    note: '系统侧无值或脱敏值不参与比对，也不冒充一致；缺口显式登记转人工。'
+  },
+  L4c: {
+    label: 'L4c 语义对齐',
+    judge: '应答五类分类（含口语变体）、组合应答、含糊→解释→再确认链、话术「语义表达正确即可」、题目归属',
+    basis: '标准话术 + QuestionUnit，强制引用证据行号',
+    llm: '默认离线规则基线；真实 LLM 需显式开启且有独立黄金集门禁',
+    rules: 'R02、R06/R07（语义正确即可）、R09（是否完整确认）、R17、R18、R19、R20、R21',
+    note: '仅作为语义判定项进入独立门禁，不得越过 L4a 红线权威。'
+  },
+  MANUAL: {
+    label: '人工判定',
+    judge: '缺少权威数据、勾选结果未提供、口径冲突或案例未绑定，机器不做结论的规则',
+    basis: '人工复核；系统缺口与口径冲突清单',
+    llm: '禁止。不以模型猜测填补权威缺口',
+    rules: 'R03 等需要人工补证的规则；绑定被拒时全部 25 条转人工',
+    note: '把「不知道」如实登记为人工确认，不判通过也不判违规。'
+  }
+};
+
+function renderLayerCellText(text) {
+  const s = String(text == null ? '' : text).trim();
+  if (layerCatalog[s]) {
+    return `<span class="layer-ref" tabindex="0" data-layer="${esc(s)}" title="${esc(layerBrief(s))}"
+             onmouseenter="showLayerTip(this)" onmouseleave="hideRuleTip()"
+             onfocus="showLayerTip(this)" onblur="hideRuleTip()"
+             onclick="showLayerDetail('${esc(s)}')">${esc(s)}</span>`;
+  }
+  return esc(s);
+}
+
+function layerBrief(id) {
+  const l = layerCatalog[id] || {};
+  return (l.label || '') + (l.judge ? '：' + (l.judge.length > 60 ? l.judge.slice(0, 60) + '…' : l.judge) : '');
+}
+
+function showLayerTip(el) {
+  const id = el.getAttribute('data-layer');
+  const l = layerCatalog[id];
+  if (!l || !ruleTipEl) return;
+  ruleTipEl.innerHTML = `<b>${esc(l.label)}</b><br>`
+    + `<div style="margin-top:3px">判定：${esc(l.judge)}</div>`
+    + `<div style="margin-top:3px;color:#c4b5fd">LLM：${esc(l.llm)}</div>`
+    + `<div style="margin-top:5px;color:#93c5fd;font-size:11px">点击查看依据与典型规则</div>`;
+  ruleTipEl.style.display = 'block';
+  const box = el.getBoundingClientRect();
+  const tw = ruleTipEl.offsetWidth || 360;
+  let left = Math.min(window.innerWidth - tw - 12, Math.max(12, box.left));
+  let top = box.bottom + 8;
+  if (top + ruleTipEl.offsetHeight > window.innerHeight - 12) top = Math.max(12, box.top - ruleTipEl.offsetHeight - 8);
+  ruleTipEl.style.left = left + 'px';
+  ruleTipEl.style.top = top + 'px';
+}
+
+function showLayerDetail(id) {
+  hideRuleTip();
+  const l = layerCatalog[id];
+  if (!l || !ruleModalEl) return;
+  const modal = ruleModalEl.querySelector('#ruleModal');
+  const field = (label, val) => val ? `<dt>${label}</dt><dd>${esc(val)}</dd>` : '';
+  modal.innerHTML = `<button type="button" class="close" onclick="closeRuleDetail()">✕ 关闭</button>`
+    + `<h3><span class="rl">${esc(id)}</span>${esc(l.label)}</h3>`
+    + `<div style="color:var(--muted);font-size:12px">判定层释义 · 该层判定什么、依据什么、LLM 能否参与</div>`
+    + field('判定什么', l.judge)
+    + field('判定依据', l.basis)
+    + field('LLM 是否参与', l.llm)
+    + field('典型规则', l.rules)
+    + field('说明', l.note);
+  ruleModalEl.classList.add('show');
+}
+
+async function loadRuleCatalog() {
+  try {
+    const d = await api('/api/qc/verify/rules');
+    if (d && d.rules) ruleCatalogCache = d.rules;
+  } catch (e) { /* 目录加载失败不影响账本，规则ID退化为纯文本 */ }
+}
+loadRuleCatalog();
 
 function renderResult(d) {
   const r = d.result || {};
@@ -1401,6 +1668,7 @@ function verifySevClass(s) {
 }
 
 function renderVerification(d) {
+  if (d.ruleCatalog) ruleCatalogCache = d.ruleCatalog;
   const r = d.report || {}, bc = d.boundCase || {}, g = d.defectGate || {};
   const sum = r.summary || {}, lines = d.evidenceLines || {};
   $('verifyMeta').innerHTML = [
@@ -1413,8 +1681,29 @@ function renderVerification(d) {
     `<span>阻断级 <b>${esc(r.blockingCount)}</b></span>`,
     `<span>最高级别 <b>${esc(r.maxSeverity)}</b></span>`,
     `<span>识别过程 <b>${r.identificationComplete ? '已固化 6 步' : '未完成'}</b></span>`,
-    `<span>逐步自证 <b>${r.recognitionExplicit ? '已显式化' : '未显式化'}</b></span>`
+    `<span>六项要素 <b>${r.recognitionExplicit ? '齐全' : '不全'}</b></span>`
   ].join('');
+
+  const hs = r.humanSummary;
+  if (hs) {
+    const color = hs.tone === 'no' ? '#dc2626' : (hs.tone === 'ok' ? '#16a34a' : '#f59e0b');
+    const bg = hs.tone === 'no' ? '#fef2f2' : (hs.tone === 'ok' ? '#f0fdf4' : '#fffbeb');
+    const reasons = (hs.blockingReasons || []).map(a => `<li style="margin:3px 0"><b>${esc(a.title)}</b>
+      <span style="color:var(--muted);font-size:11px">${esc(a.severity)}${(a.lineNos || []).length ? ' · 行 ' + (a.lineNos || []).join(',') : ''}</span><br>${esc(a.detail)}</li>`).join('');
+    const att = (hs.attention || []).map(a => `<li style="margin:3px 0"><b>${esc(a.title)}</b>
+      <span style="color:var(--muted);font-size:11px">${esc(a.severity)}${(a.lineNos || []).length ? ' · 行 ' + (a.lineNos || []).join(',') : ''} · ${esc(a.code)}</span><br>${esc(a.detail)}</li>`).join('');
+    const conf = (hs.confirmed || []).map(c => `<li style="margin:3px 0"><b>${esc(c.title)}</b>：${esc(c.detail)}</li>`).join('');
+    $('verifyHumanSummary').innerHTML = `
+      <div style="border-left:4px solid ${color};background:${bg};padding:10px 14px;margin:10px 0;border-radius:6px">
+        <div style="font-size:15px;font-weight:600;white-space:pre-line">${esc(hs.headline)}</div>
+        <div style="color:var(--muted);font-size:12px;margin-top:4px">${esc(hs.explain)} ｜ 结论适用范围：<b>${esc(hs.trust)}</b></div>
+        ${reasons ? `<div style="margin-top:8px;font-size:13px"><b>为什么不可采信（${(hs.blockingReasons || []).length} 项）：</b><ul style="margin:4px 0 0 18px;padding:0">${reasons}</ul></div>` : ''}
+        ${att ? `<div style="margin-top:8px;font-size:13px"><b>请人工留意（${(hs.attention || []).length} 类）：</b><ul style="margin:4px 0 0 18px;padding:0">${att}</ul></div>` : ''}
+        ${conf ? `<div style="margin-top:8px;font-size:13px"><b>已人工确认口径：</b><ul style="margin:4px 0 0 18px;padding:0">${conf}</ul></div>` : ''}
+      </div>`;
+  } else {
+    $('verifyHumanSummary').innerHTML = '';
+  }
 
   const notices = [];
   notices.push(d.usage || '');
@@ -1430,31 +1719,97 @@ function renderVerification(d) {
 
   const steps = r.recognitionSteps || [];
   const rg = r.recognitionGuarantee || {};
+  const muts = d.mutations || [];
+  const mainSteps = steps.filter(s => !String(s.step || '').includes('.'));
+  const opSteps = steps.filter(s => String(s.step || '').startsWith('3.'));
+  const okOps = opSteps.length ? opSteps.filter(s => s.status !== '未通过').length
+    : muts.filter(m => m.asExpected).length;
+  const opTotal = opSteps.length || muts.length;
+  const okMain = mainSteps.filter(s => s.selfContained).length;
+  const badge = s => s.status === '未通过'
+    ? `<span class="no" style="margin-left:8px">未通过</span>`
+    : (String(s.status || '').includes('说明')
+      ? `<span class="ok" style="margin-left:8px">通过 · 有说明</span>`
+      : `<span class="ok" style="margin-left:8px">通过</span>`);
   $('verifyRecognition').innerHTML =
-    `<div class="summary" style="margin-bottom:10px">自证步骤 <b>${esc(rg.selfContainedSteps || 0)}/${esc(rg.steps || 0)}</b>
-       ｜ 全部自证 <b>${rg.allSelfContained ? '是' : '否'}</b>
-       ｜ 权威推断由 LLM 完成：<b>${esc(rg.authorityInferenceByLlm || 'NONE')}</b></div>`
-    + (steps.length ? steps.map((s, i) => `
+    `<div class="summary" style="margin-bottom:10px">6 步核对：<b>${okMain}/${mainSteps.length}</b> 项要素齐全
+       ｜ 控制变量：<b>${okOps}/${opTotal}</b> 项符合预期
+       ｜ 由 LLM 推断权威值：<b>${rg.authorityInferenceByLlm && rg.authorityInferenceByLlm !== 'NONE' ? esc(rg.authorityInferenceByLlm) : '无'}</b></div>`
+    + (mainSteps.length ? mainSteps.map(s => `
       <details style="border:1px solid var(--line,#e5e7eb);border-radius:8px;margin-bottom:8px;padding:8px 10px">
         <summary style="cursor:pointer">
-          <b>${esc(s.step)}</b> ${esc(s.name)}
-          <span class="${s.selfContained ? 'ok' : 'no'}" style="margin-left:8px">${s.selfContained ? '自证齐全' : '要素缺失'}</span>
-          <span style="color:var(--muted)">（${esc(s.phase)}）</span>
+          <b>第 ${esc(s.step)} 步 · ${esc(s.name)}</b>${badge(s)}
+          <div style="color:var(--muted);font-size:12px;margin-top:3px">${esc(s.displayConclusion || s.conclusion)}</div>
+          ${String(s.step) === '5' && (s.checkpoints || []).length
+            ? `<div class="resp-badges">${(s.checkpoints || []).map(c => {
+                const bad = String(c.outcome).includes('不通过') || String(c.outcome).includes('不满足');
+                return `<span class="resp-badge ${bad ? 'no' : ''}">${bad ? '✕' : '✓'} ${esc(c.id)}：${esc(c.observed)}</span>`;
+              }).join('')}</div>` : ''}
         </summary>
         <div style="margin-top:10px;font-size:13px;line-height:1.7">
-          <div><b>① 识别问题：</b>${esc(s.question)}</div>
-          <div><b>② 权威输入：</b>${esc(s.authority)}</div>
-          <div><b>输入快照：</b>${(s.inputs || []).map(x => '<br>· ' + esc(x)).join('')}</div>
-          <div style="margin-top:6px"><b>③ 判定准则 / 如何识别：</b>${esc(s.method)}</div>
-          <table style="margin:8px 0"><thead><tr><th style="width:120px">核对点</th><th>准则</th><th>期望</th><th>实测</th><th style="width:70px">结果</th></tr></thead><tbody>
-            ${(s.checkpoints || []).map(c => `<tr>
-              <td>${esc(c.id)}</td><td>${esc(c.criterion)}</td><td>${esc(c.expected)}</td><td>${esc(c.observed)}</td>
-              <td class="${String(c.outcome).includes('不通过') ? 'no' : 'ok'}">${esc(c.outcome)}</td></tr>`).join('')}
+          <div><b>这一步查什么：</b>${esc(s.question)}</div>
+          <div><b>拿什么当准绳：</b>${esc(s.authority)}</div>
+          ${String(s.step) === '5' ? `
+          <div class="resp-guide">
+            <b>这一步在防什么：</b>防止"系统没给的数据被模型猜出来当成已知值判"。<br>
+            <b>怎么防：</b>① 每条规则先定责——由哪一层判、依据什么数据、LLM 能不能碰；② 系统没给的权威值逐项登记转人工，绝不用模型补全；③ 每条判定结论都带归属层，可回溯。<br>
+            <b>怎么读这张表：</b>表里写"缺"，是<b>缺口被老实登记</b>的证据，不是判错；摘要里的"通过"指"缺口登记这个动作做到位了"，<b>不代表数据齐全</b>。
+          </div>` : ''}
+          ${(s.caseEvidence || []).map((t, ti) => `
+            <details ${ti === 0 ? 'open' : ''} style="margin:8px 0;border:1px solid var(--line,#e5e7eb);border-radius:6px;padding:6px 8px">
+              <summary style="cursor:pointer"><b>本用例明细：${esc(t.title)}</b>
+                <span style="color:var(--muted);font-size:11px">（${(t.rows || []).length} 行）</span></summary>
+              ${t.note ? `<div style="color:var(--muted);font-size:11px;margin:4px 0">${esc(t.note)}</div>` : ''}
+              <div style="overflow:auto;max-height:340px">
+                <table style="margin-top:4px;font-size:12px"><thead><tr>${(t.columns || []).map(c => `<th>${c === '本单数据状态' ? '缺口处置' : esc(c)}</th>`).join('')}</tr></thead><tbody>
+                  ${(t.rows || []).map(r => `<tr>${(r || []).map((cell, ci) => {
+                    const raw = String(cell == null ? '' : cell);
+                    const ln = ci === 0 && /^L\d+$/.test(raw);
+                    const isRule = /^R\d{2,3}$/.test(raw.trim()) && ruleCatalogCache && ruleCatalogCache[raw.trim()];
+                    const isLayer = (t.columns || [])[ci] === '判定层';
+                    const isWhere = (t.columns || [])[ci] === '登记去向';
+                    const isGap = (t.columns || [])[ci] === '本单数据状态';
+                    let html;
+                    if (ln) html = `<a href="javascript:void(0)" onclick="jumpToLine(${parseInt(raw.slice(1),10)})" title="跳到原文">${esc(raw)}</a>`;
+                    else if (isRule) html = renderRuleCellText(raw);
+                    else if (isLayer) html = renderLayerCellText(raw);
+                    else if (isWhere && /^第-?\d+题/.test(raw)) {
+                      const m = raw.match(/^(第-?\d+题)(.*)$/);
+                      html = `<a href="javascript:void(0)" class="unit-link" onclick="jumpToUnit('${esc(m[1].slice(1,-1))}')" title="跳到该判定单元">${esc(m[1])}</a>${esc(m[2])}`;
+                    }
+                    else if (isGap) {
+                      const missing = raw.startsWith('本单缺：');
+                      const label = missing ? '已登记转人工 · 缺 ≠ 判错' : '权威值具备或缺口已登记';
+                      html = `<span class="gap-cell ${missing ? '' : 'ok'}">${esc(raw.replace(/^本单缺：/, '本单缺 '))}</span><span class="resp-note">${label}</span>`;
+                    }
+                    else html = esc(raw);
+                    return `<td>${html}</td>`;
+                  }).join('')}</tr>`).join('') || `<tr><td colspan="${(t.columns || []).length}" class="empty">无</td></tr>`}
+                </tbody></table>
+              </div>
+            </details>`).join('')}
+          <table style="margin:8px 0"><thead><tr><th style="width:130px">核对项</th><th>判断标准</th><th>期望</th><th>实测</th><th style="width:90px">结果</th></tr></thead><tbody>
+            ${(s.checkpoints || []).map(c => {
+              const bad = String(c.outcome).includes('不通过') || String(c.outcome).includes('不满足');
+              const lns = (c.lineNos || []).length
+                ? `<div style="color:var(--muted);font-size:11px">涉及行：L${(c.lineNos || []).join('、L')}</div>` : '';
+              return `<tr><td>${esc(c.id)}</td><td>${esc(c.criterion)}</td><td>${esc(c.expected)}</td>
+                <td>${esc(c.observed)}${lns}</td>
+                <td class="${bad ? 'no' : 'ok'}">${esc(c.outcome)}</td></tr>`;
+            }).join('')}
           </tbody></table>
-          <div><b>④ 结论：</b>${esc(s.conclusion)}</div>
-          <div style="margin-top:6px"><b>⑤ 正确性保证：</b>${(s.guarantees || []).map(g => esc(g.desc || g.id)).join('；')}</div>
-          <div><b>⑥ 可证伪条件：</b>${esc(s.falsifier)}</div>
-          <div style="color:var(--muted)">关联缺陷码：${(s.findingCodes || []).join('、') || '-'} ｜ LLM 参与权威判定：${esc(s.llmRole)}</div>
+          <div><b>结论：</b>${esc(s.conclusion)}</div>
+          <details style="margin-top:6px">
+            <summary style="cursor:pointer;color:var(--muted);font-size:12px">技术细节（输入快照 / 保证方式 / 什么情况算错 / 缺陷码）</summary>
+            <div style="font-size:12px;line-height:1.7;margin-top:4px">
+              <div><b>输入快照：</b>${(s.inputs || []).map(x => '<br>· ' + esc(x)).join('')}</div>
+              <div><b>方法：</b>${esc(s.method)}</div>
+              <div><b>保证方式：</b>${(s.guarantees || []).map(g => esc(g.desc || g.id)).join('；')}</div>
+              <div><b>什么情况算错：</b>${esc(s.falsifier)}</div>
+              <div><b>缺陷码：</b>${esc((s.findingCodes || []).join('、') || '-')}</div>
+              <div><b>由 LLM 推断权威值：</b>${s.llmRole === 'NONE' ? '无' : esc(s.llmRole)}</div>
+            </div>
+          </details>
         </div>
       </details>`).join('') : '<div class="empty">无逐步账本（服务可能为旧版本）</div>');
 
@@ -1475,14 +1830,16 @@ function renderVerification(d) {
       <td>${esc(f.regressionCase) || '-'}</td></tr>`;
   }).join('') : '<tr><td colspan="5" class="empty">未检出缺陷</td></tr>';
 
-  const muts = d.mutations || [];
-  $('verifyMutationBody').innerHTML = muts.length ? muts.map(m =>
-    `<tr><td>${esc(m.name)}<br><span style="color:var(--muted)">${esc(m.id)}</span></td>
+  $('verifyMutationBody').innerHTML = muts.length ? muts.map(m => {
+    const extra = m.asExpected ? '' : `<tr><td colspan="4" style="background:#fafafa;font-size:12px">
+        <b>实验前：</b><span style="font-family:monospace">${esc(m.baseline)}</span><br>
+        <b>实验后：</b><span style="font-family:monospace">${esc(m.mutated)}</span><br>
+        <span style="color:var(--muted)">归属：${esc(m.attribution)} ｜ 登记缺陷：${esc(m.defectCode)}（${esc(m.severity)}）</span></td></tr>`;
+    return `<tr><td>${esc(m.name)}</td>
       <td>${esc(m.expectation)}</td>
-      <td style="font-family:monospace;font-size:11px">${esc(m.baseline)}<br>↓<br>${esc(m.mutated)}</td>
-      <td class="${m.asExpected ? 'ok' : 'no'}">${m.asExpected ? '是' : '否（缺陷）'}</td>
-      <td>${esc(m.note)}<br><span style="color:var(--muted)">${esc(m.attribution)} / ${esc(m.severity)}</span></td></tr>`
-  ).join('') : '<tr><td colspan="5" class="empty">未执行控制变量实验</td></tr>';
+      <td class="${m.asExpected ? 'ok' : 'no'}">${m.asExpected ? '符合预期' : '不符合（已登记缺陷）'}</td>
+      <td>${esc(m.note)}</td></tr>${extra}`;
+  }).join('') : '<tr><td colspan="4" class="empty">未执行控制变量实验</td></tr>';
 
   const regs = d.regressionPreview || [];
   $('verifyRegression').innerHTML = regs.length

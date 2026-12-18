@@ -21,12 +21,12 @@ public final class RecognitionStep {
 
     /** 本步靠什么保证结论可靠。 */
     public enum Guarantee {
-        DETERMINISTIC_RECOMPUTE("确定性复算：同输入重算，结果必须一致"),
-        AUTHORITY_BACKREF("权威反查：期望值只来自本单系统数据，不来自推断"),
-        CROSS_VALIDATION("交叉验证：独立信号相互印证，不靠单一来源"),
-        CONTROL_VARIABLE("控制变量：一次只改一个维度，观察指标是否按假设变化"),
-        FAIL_CLOSED("失败关闭：证据不足/跨单/口径不明时拒绝结论而非放行"),
-        TRACEABILITY("可回指：证据行号与原文一一对应，可逐步复核");
+        DETERMINISTIC_RECOMPUTE("同一输入重算，结果必须一致"),
+        AUTHORITY_BACKREF("期望值只来自本单保单/话术，不靠猜"),
+        CROSS_VALIDATION("用独立信号互相印证，不只靠一个来源"),
+        CONTROL_VARIABLE("一次只改一个条件，看结果是否按预期变化"),
+        FAIL_CLOSED("拿不准（证据不足/跨单/口径不明）就不放行，不硬判"),
+        TRACEABILITY("每个结论都能点回原文行复核");
 
         private final String desc;
 
@@ -60,6 +60,28 @@ public final class RecognitionStep {
         }
     }
 
+    /**
+     * 用例级明细表：本步在当前这一单上实际看到的逐项产物。
+     * 与 checkpoints（统计判断）互补——这里放「32 轮到底长什么样」而不是「32 轮」这个数字。
+     */
+    public record CaseTable(String title, String note, List<String> columns, List<List<String>> rows) {
+        public CaseTable {
+            note = note == null ? "" : note;
+            columns = columns == null ? List.of() : List.copyOf(columns);
+            rows = rows == null ? List.of() : rows.stream()
+                    .map(r -> r == null ? List.<String>of() : List.copyOf(r)).toList();
+        }
+
+        public Map<String, Object> snapshot() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("title", title);
+            m.put("note", note);
+            m.put("columns", columns);
+            m.put("rows", rows);
+            return m;
+        }
+    }
+
     private final String step;
     private final String phase;
     private final String name;
@@ -68,6 +90,7 @@ public final class RecognitionStep {
     private final List<String> inputs;
     private final String method;
     private final List<Checkpoint> checkpoints;
+    private final List<CaseTable> caseEvidence;
     private final String conclusion;
     private final List<Guarantee> guarantees;
     private final String falsifier;
@@ -76,8 +99,8 @@ public final class RecognitionStep {
 
     public RecognitionStep(String step, String phase, String name, String question,
                            String authority, List<String> inputs, String method,
-                           List<Checkpoint> checkpoints, String conclusion,
-                           List<Guarantee> guarantees, String falsifier,
+                           List<Checkpoint> checkpoints, List<CaseTable> caseEvidence,
+                           String conclusion, List<Guarantee> guarantees, String falsifier,
                            List<String> findingCodes) {
         this.step = step == null ? "" : step;
         this.phase = phase == null ? "" : phase;
@@ -87,6 +110,7 @@ public final class RecognitionStep {
         this.inputs = inputs == null ? List.of() : List.copyOf(inputs);
         this.method = method == null ? "" : method;
         this.checkpoints = checkpoints == null ? List.of() : List.copyOf(checkpoints);
+        this.caseEvidence = caseEvidence == null ? List.of() : List.copyOf(caseEvidence);
         this.conclusion = conclusion == null ? "" : conclusion;
         this.guarantees = guarantees == null ? List.of() : List.copyOf(guarantees);
         this.falsifier = falsifier == null ? "" : falsifier;
@@ -104,9 +128,36 @@ public final class RecognitionStep {
     public String falsifier() { return falsifier; }
     public List<String> inputs() { return inputs; }
     public List<Checkpoint> checkpoints() { return checkpoints; }
+    public List<CaseTable> caseEvidence() { return caseEvidence; }
     public List<Guarantee> guarantees() { return guarantees; }
     public List<String> findingCodes() { return findingCodes; }
     public String llmRole() { return llmRole; }
+
+    /** 本步结果：未通过 / 通过（有说明）/ 通过，供人一眼分辨。 */
+    public String status() {
+        for (Checkpoint c : checkpoints) {
+            String o = c.outcome();
+            if (o.contains("不通过") || o.contains("不满足") || o.contains("证伪") || o.contains("不符合")) {
+                return "未通过";
+            }
+        }
+        for (Checkpoint c : checkpoints) {
+            if (c.outcome().contains("已解释") || c.outcome().contains("说明")) return "通过 · 有说明";
+        }
+        return "通过";
+    }
+
+    /**
+     * 供人阅读的结论：未通过时必须带上「为什么」，不能只写「详见缺陷清单」。
+     * blockerHint 由外部按本步关联缺陷码兑换成人话标题后传入。
+     */
+    public String displayConclusion(String blockerHint) {
+        if (!"未通过".equals(status())) return conclusion;
+        if (blockerHint != null && !blockerHint.isBlank() && !conclusion.contains(blockerHint)) {
+            return conclusion + "；原因：" + blockerHint;
+        }
+        return conclusion + "；原因：本步核对点未全部通过，展开下方核对表与用例明细查看具体项";
+    }
 
     /** 6 要素齐全才算「如何识别 + 保证正确」被显式化。 */
     public boolean selfContained() {
@@ -128,11 +179,14 @@ public final class RecognitionStep {
         m.put("inputs", inputs);
         m.put("method", method);
         m.put("checkpoints", checkpoints.stream().map(Checkpoint::snapshot).toList());
+        m.put("caseEvidence", caseEvidence.stream().map(CaseTable::snapshot).toList());
         m.put("conclusion", conclusion);
+        m.put("displayConclusion", displayConclusion(""));
         m.put("guarantees", guarantees.stream().map(g -> Map.of("id", g.name(), "desc", g.desc())).toList());
         m.put("falsifier", falsifier);
         m.put("findingCodes", findingCodes);
         m.put("llmRole", llmRole);
+        m.put("status", status());
         m.put("selfContained", selfContained());
         return m;
     }
@@ -147,6 +201,7 @@ public final class RecognitionStep {
         private String question, authority, method, conclusion, falsifier;
         private final List<String> inputs = new ArrayList<>();
         private final List<Checkpoint> checkpoints = new ArrayList<>();
+        private final List<CaseTable> caseEvidence = new ArrayList<>();
         private final List<Guarantee> guarantees = new ArrayList<>();
         private final List<String> findingCodes = new ArrayList<>();
 
@@ -163,6 +218,14 @@ public final class RecognitionStep {
             checkpoints.add(new Checkpoint(id, criterion, expected, observed, outcome, lineNos, evidence));
             return this;
         }
+        public Builder evidence(String title, String note, List<String> columns, List<List<String>> rows) {
+            caseEvidence.add(new CaseTable(title, note, columns, rows));
+            return this;
+        }
+        public Builder evidence(CaseTable table) {
+            if (table != null) caseEvidence.add(table);
+            return this;
+        }
         public Builder conclusion(String v) { this.conclusion = v; return this; }
         public Builder guarantee(Guarantee... gs) { this.guarantees.addAll(List.of(gs)); return this; }
         public Builder falsifier(String v) { this.falsifier = v; return this; }
@@ -170,7 +233,7 @@ public final class RecognitionStep {
 
         public RecognitionStep build() {
             return new RecognitionStep(step, phase, name, question, authority, inputs, method,
-                    checkpoints, conclusion, guarantees, falsifier, findingCodes);
+                    checkpoints, caseEvidence, conclusion, guarantees, falsifier, findingCodes);
         }
     }
 }

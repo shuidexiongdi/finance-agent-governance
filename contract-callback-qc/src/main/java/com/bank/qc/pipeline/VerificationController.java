@@ -1,6 +1,7 @@
 package com.bank.qc.pipeline;
 
 import com.bank.agent.governance.eval.EvalSet;
+import com.bank.qc.engine.QcRuleCatalog;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,12 +38,13 @@ public class VerificationController {
     private final CaseBundleLoader loader;
     private final TranscriptNormalizer normalizer;
     private final CaseBindingGate bindingGate;
+    private final QcRuleCatalog ruleCatalog;
 
     public VerificationController(DefectDetectionProbe probe, ControlVariableLab lab,
                                   PipelineEvalGate gate, RegressionCaseGenerator regression,
                                   AdHocCaseBundleFactory factory, CaseBundleRegistry registry,
                                   CaseBundleLoader loader, TranscriptNormalizer normalizer,
-                                  CaseBindingGate bindingGate) {
+                                  CaseBindingGate bindingGate, QcRuleCatalog ruleCatalog) {
         this.probe = probe;
         this.lab = lab;
         this.gate = gate;
@@ -52,6 +54,7 @@ public class VerificationController {
         this.loader = loader;
         this.normalizer = normalizer;
         this.bindingGate = bindingGate;
+        this.ruleCatalog = ruleCatalog;
     }
 
     public record VerifyRequest(String transcript, AdHocCaseInput caseData, String caseId,
@@ -84,6 +87,7 @@ public class VerificationController {
                             "expectedVerdict", String.valueOf(c.expectedVerdict()),
                             "metadata", c.metadata())).toList());
             body.put("evidenceLines", evidenceLines(req.transcript(), report));
+            body.put("ruleCatalog", ruleCatalogMap());
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
@@ -97,6 +101,41 @@ public class VerificationController {
         out.put("mutations", lab.catalog());
         return out;
     }
+
+    /** 规则目录：Rxx → 扣分项原文、判定依据、命中锚点等，供页面账本中规则ID悬停/点击释义。 */
+    @GetMapping("/rules")
+    public Map<String, Object> rules() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("title", ruleCatalogTitle());
+        out.put("rules", ruleCatalogMap());
+        return out;
+    }
+
+    private String ruleCatalogTitle() {
+        return "真实质检规则目录（ID / 扣分项 / 判定依据）";
+    }
+
+    /** 把规则目录转成 Rxx -> 释义 Map，供页面按规则ID查询。 */
+    private Map<String, Object> ruleCatalogMap() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (QcRuleCatalog.DeductionRule r : ruleCatalog.rules()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.id());
+            m.put("directory", nullToEmpty(r.directory()));
+            m.put("rawNo", nullToEmpty(r.rawNo()));
+            m.put("item", nullToEmpty(r.item()));
+            m.put("deduction", nullToEmpty(r.deduction()));
+            m.put("note", nullToEmpty(r.note()));
+            m.put("question", nullToEmpty(r.question()));
+            m.put("answer", nullToEmpty(r.answer()));
+            m.put("anchors", r.anchors());
+            m.put("responseRule", nullToEmpty(r.responseRule()));
+            out.put(r.id(), m);
+        }
+        return out;
+    }
+
+    private static String nullToEmpty(String s) { return s == null ? "" : s; }
 
     public record RegressionRequest(String transcript, AdHocCaseInput caseData, String caseId,
                                     String version) {}

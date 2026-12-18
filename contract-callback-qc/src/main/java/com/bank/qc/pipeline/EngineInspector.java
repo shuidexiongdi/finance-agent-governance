@@ -109,10 +109,17 @@ public class EngineInspector {
         cmp.put("cleanedDeduction", cleaned.getDeduction());
         cmp.put("rawIssues", raw.getIssues().size());
         cmp.put("cleanedIssues", cleaned.getIssues().size());
-        cmp.put("rawUnknownCategories", countUnknown(raw.getResponseCategories()));
-        cmp.put("cleanedUnknownCategories", countUnknown(cleaned.getResponseCategories()));
+        List<String> rawCats = raw.getResponseCategories() == null ? List.of() : raw.getResponseCategories();
+        List<String> cleanedCats = cleaned.getResponseCategories() == null ? List.of() : cleaned.getResponseCategories();
+        cmp.put("rawUnknownCategories", countUnknown(rawCats));
+        cmp.put("cleanedUnknownCategories", countUnknown(cleanedCats));
+        // 明细清单：账本步骤3据此展开「具体哪几条未分类」，不只给一个计数。
+        cmp.put("rawCategoriesAll", rawCats);
+        cmp.put("cleanedCategoriesAll", cleanedCats);
+        cmp.put("rawUnknownDetails", rawCats.stream().filter(s -> s != null && s.contains("UNKNOWN")).toList());
+        cmp.put("cleanedUnknownDetails", cleanedCats.stream().filter(s -> s != null && s.contains("UNKNOWN")).toList());
         cmp.put("classificationChangedByCleaning",
-                !java.util.Objects.equals(raw.getResponseCategories(), cleaned.getResponseCategories()));
+                !java.util.Objects.equals(rawCats, cleanedCats));
         cmp.put("verdictChangedByCleaning", !java.util.Objects.equals(raw.getVerdict(), cleaned.getVerdict()));
 
         // ⑤ 案例绑定结果

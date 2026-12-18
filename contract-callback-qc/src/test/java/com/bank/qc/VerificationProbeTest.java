@@ -141,6 +141,67 @@ class VerificationProbeTest {
     }
 
     @Test
+    void humanSummaryLeadsWithConclusionAndStepNumbersStayConsistent() {
+        Fixture fx = fixture("ORIGINAL-2026-YINAIHUA");
+        VerificationReport report = probe.verify(fx.transcript(), fx.bundle());
+        probe.applyMutations(report, lab.run(fx.transcript(), fx.bundle()));
+
+        Map<String, Object> snap = report.snapshot();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> hs = (Map<String, Object>) snap.get("humanSummary");
+        assertNotNull(hs, "人话摘要必须随快照产出");
+        assertTrue(String.valueOf(hs.get("headline")).contains("6 步识别过程全部走通"));
+        assertTrue(String.valueOf(hs.get("headline")).contains("请人工留意"));
+        assertEquals("可采信", hs.get("trust"));
+        assertEquals("warn", hs.get("tone"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> attention = (List<Map<String, Object>>) hs.get("attention");
+        assertFalse(attention.isEmpty());
+        assertTrue(attention.stream().allMatch(a -> !String.valueOf(a.get("title")).isBlank()
+                && !String.valueOf(a.get("code")).isBlank()
+                && !String.valueOf(a.get("detail")).isBlank()));
+        assertTrue(attention.stream().noneMatch(a -> "QUALITY_CONFLICT_MANUAL".equals(a.get("code"))),
+                "口径冲突只放「已人工确认」，不混入「请人工留意」");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> confirmed = (List<Map<String, Object>>) hs.get("confirmed");
+        assertEquals(1, confirmed.size(), "同一口径冲突只展示一条");
+        assertTrue(String.valueOf(confirmed.get(0).get("detail")).contains("956099"));
+        assertFalse(hs.containsKey("verdict"));
+
+        Map<String, RecognitionStep> byStep = new java.util.HashMap<>();
+        for (RecognitionStep s : report.recognitionSteps()) byStep.put(s.step(), s);
+
+        // 口径一致：步骤 6 的「录音未提及」数必须与绑定结果一致，不能数成告警条数
+        RecognitionStep step6 = byStep.get("6");
+        assertTrue(step6.inputs().stream().anyMatch(x -> x.contains("2 个录音未提及")));
+        assertTrue(step6.conclusion().contains("2 个录音未提及"));
+        assertTrue(step6.inputs().stream().noneMatch(x -> x.contains("不可观测=1")));
+        assertTrue(step6.conclusion().contains("4 个一致"));
+        assertEquals("通过", step6.status());
+
+        // 口径一致：步骤 5 写「项 / 题」实数，不写聚合告警条数
+        RecognitionStep step5 = byStep.get("5");
+        assertTrue(step5.conclusion().contains("22 项系统数据缺口"));
+        assertTrue(step5.conclusion().contains("13 题问卷勾选缺失"));
+        assertTrue(step5.conclusion().contains("25 条规则"));
+
+        // 步骤 3 的旧引擎对照写成「已解释」，不出现判定结论词
+        RecognitionStep step3 = byStep.get("3");
+        assertTrue(step3.checkpoints().stream().anyMatch(c -> c.outcome().contains("已解释")));
+        assertTrue(step3.conclusion().contains("已解释"));
+        assertFalse(step3.inputs().stream().anyMatch(x -> x.contains("rawVerdict") || x.contains("MANUAL_REVIEW")));
+
+        // 核对点用人话，原始缺陷码只留在技术细节里
+        RecognitionStep step1 = byStep.get("1");
+        assertTrue(step1.checkpoints().stream().noneMatch(c -> c.expected().contains("ROLE_MARKER_MISSING")
+                || c.expected().contains("TIMESTAMP_IN_BODY")));
+        assertTrue(step1.checkpoints().stream().anyMatch(c -> "角色标记完整".equals(c.id())
+                && c.observed().contains("0 行")));
+
+        assertTrue(report.recognitionSteps().stream().allMatch(s -> s.status() != null && !s.status().isBlank()));
+    }
+
+    @Test
     void allFiveDefectClassesAreCoveredByTheCatalog() {
         Map<String, Object> classes = probe.classes();
         @SuppressWarnings("unchecked")
@@ -270,6 +331,12 @@ class VerificationProbeTest {
         assertFalse(g.violations().isEmpty());
         assertTrue(g.blocking() > 0);
         assertEquals(VerificationReport.SEV_BLOCKER, g.maxSeverity());
+
+        Map<String, Object> hs = report.humanSummary();
+        assertEquals("no", hs.get("tone"));
+        assertEquals("暂不可采信", hs.get("trust"));
+        assertTrue(String.valueOf(hs.get("headline")).contains("阻断"),
+                "有阻断级缺陷时人话摘要必须先说不可采信：" + hs.get("headline"));
     }
 
     @Test
@@ -362,5 +429,74 @@ class VerificationProbeTest {
     @Test
     void verificationRequiresAuthoritativeBundle() {
         assertThrows(IllegalArgumentException.class, () -> probe.verify("坐席：您好。", null));
+    }
+
+    @Test
+    void everyMainStepCarriesCaseLevelEvidenceNotJustStatistics() {
+        Fixture fx = fixture("ORIGINAL-2026-YINAIHUA");
+        VerificationReport report = probe.verify(fx.transcript(), fx.bundle());
+        probe.applyMutations(report, lab.run(fx.transcript(), fx.bundle()));
+
+        List<RecognitionStep> main = report.recognitionSteps().stream()
+                .filter(s -> !s.step().contains(".")).toList();
+        assertEquals(6, main.size());
+        for (RecognitionStep s : main) {
+            assertFalse(s.caseEvidence().isEmpty(), "第" + s.step() + "步缺用例级明细，只有统计无法复核");
+            for (RecognitionStep.CaseTable t : s.caseEvidence()) {
+                assertNotNull(t.title());
+                assertFalse(t.columns().isEmpty(), "明细表缺表头：" + t.title());
+                assertFalse(t.rows().isEmpty(), "明细表为空：" + t.title());
+                for (List<String> r : t.rows()) {
+                    assertEquals(t.columns().size(), r.size(), "明细行列数不匹配：" + t.title());
+                }
+            }
+        }
+        // 具体断言：步1的逐句解析必须真的列出本用例的每一行，而不是只写「32 句」
+        RecognitionStep step1 = main.get(0);
+        RecognitionStep.CaseTable turns = step1.caseEvidence().stream()
+                .filter(t -> t.title().contains("逐句解析")).findFirst().orElseThrow();
+        long agentRows = turns.rows().stream().filter(r -> r.size() > 1 && "坐席".equals(r.get(1))).count();
+        assertTrue(agentRows >= 10, "逐句明细里坐席发言过少，疑似只给了统计：" + agentRows);
+        assertTrue(turns.rows().stream().anyMatch(r -> !r.isEmpty() && r.get(0).matches("L\\d+")),
+                "明细行必须能回指原文行号");
+
+        // 步6的绑定逐键表必须有系统期望与录音观测两列
+        RecognitionStep step6 = main.get(5);
+        RecognitionStep.CaseTable binds = step6.caseEvidence().stream()
+                .filter(t -> t.title().contains("绑定键")).findFirst().orElseThrow();
+        assertTrue(binds.columns().contains("系统期望") && binds.columns().contains("录音观测"));
+        assertFalse(binds.rows().isEmpty());
+    }
+
+    @Test
+    void humanSummaryScopesTrustAndSurfacesBlockingReasons() {
+        Fixture fx = fixture("ORIGINAL-2026-YINAIHUA");
+        VerificationReport same = probe.verify(fx.transcript(), fx.bundle());
+        Map<String, Object> ok = same.humanSummary();
+        assertTrue(String.valueOf(ok.get("headline")).contains("不代表这单合规或违规"),
+                "headline 必须限定适用范围，避免被读成合规结论");
+        assertEquals("可采信", ok.get("trust"));
+        assertTrue(String.valueOf(ok.get("trustScope")).contains("识别"),
+                "必须明示 trust 只覆盖识别过程");
+        assertTrue(((List<?>) ok.get("blockingReasons")).isEmpty());
+
+        Fixture mixed = fixture("ORIGINAL-MIXED-DEMO");
+        VerificationReport bad = probe.verify(mixed.transcript(), mixed.bundle());
+        Map<String, Object> no = bad.humanSummary();
+        assertEquals("暂不可采信", no.get("trust"));
+        List<?> reasons = (List<?>) no.get("blockingReasons");
+        assertFalse(reasons.isEmpty(), "不可采信必须在首屏给出原因");
+        assertTrue(String.valueOf(reasons.get(0)).contains("不一致")
+                        || String.valueOf(reasons.get(0)).contains("绑定"),
+                "阻断原因应是可读的人话，不是缺陷码");
+        // 未通过步骤的显示结论必须带原因，不能只说「详见缺陷清单」
+        for (RecognitionStep s : bad.recognitionSteps()) {
+            Map<String, Object> snap = s.snapshot();
+            if ("未通过".equals(snap.get("status"))) {
+                String shown = String.valueOf(snap.get("displayConclusion"));
+                assertTrue(shown.contains("原因") || shown.contains("不一致"),
+                        "未通过步骤必须告诉人为什么：" + s.name());
+            }
+        }
     }
 }
